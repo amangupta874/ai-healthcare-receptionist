@@ -169,5 +169,41 @@ describe('Appointments API (Booking, Verification, Reschedule, Cancel)', () => {
     const appt = await prisma.appointment.findUnique({ where: { id: createdAppointmentId } });
     expect(appt?.status).toBe('CANCELLED');
   });
+
+  it('should allow RE-BOOKING a cancelled slot (partial unique index check) and enforce idempotency key', async () => {
+    const idempKey = `idemp_${Date.now()}`;
+    const res1 = await request(app)
+      .post('/v1/appointments')
+      .set('x-service-api-key', SERVICE_KEY)
+      .set('idempotency-key', idempKey)
+      .send({
+        clinicId: DEMO_CLINIC_ID,
+        doctorId: DOCTOR_ID,
+        startsAt: testSlotDate,
+        patientName: 'Aman Retry',
+        patientPhone: '9876500001',
+        confirmation: { confirmed: true, confirmationId: 'token-rebook-1' }
+      });
+
+    expect(res1.status).toBe(201);
+    expect(res1.body.bookingCode).toBeDefined();
+
+    // Retrying with same idempotency-key must return identical booking without conflict
+    const res2 = await request(app)
+      .post('/v1/appointments')
+      .set('x-service-api-key', SERVICE_KEY)
+      .set('idempotency-key', idempKey)
+      .send({
+        clinicId: DEMO_CLINIC_ID,
+        doctorId: DOCTOR_ID,
+        startsAt: testSlotDate,
+        patientName: 'Aman Retry',
+        patientPhone: '9876500001',
+        confirmation: { confirmed: true, confirmationId: 'token-rebook-1' }
+      });
+
+    expect(res2.status).toBe(201);
+    expect(res2.body.bookingCode).toBe(res1.body.bookingCode);
+  });
 });
 

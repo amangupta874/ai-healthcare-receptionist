@@ -1,7 +1,13 @@
 import { prisma } from '../lib/prisma';
 import { DraftStatus, KnowledgeStatus, KnowledgeType } from '@prisma/client';
-import { AppError, NotFoundError } from '../lib/errors';
+import { AppError, ForbiddenError, NotFoundError } from '../lib/errors';
 import { AuditService } from './auditService';
+
+function assertSameClinic(entityClinicId: string, actorClinicId?: string | null) {
+  if (actorClinicId && entityClinicId !== actorClinicId) {
+    throw new ForbiddenError('Access denied: You cannot access or modify records of another clinic', 'CROSS_CLINIC_DENIED');
+  }
+}
 
 export class KnowledgeService {
   static async getApprovedKnowledge(clinicId: string, type?: KnowledgeType) {
@@ -56,17 +62,60 @@ export class KnowledgeService {
     return draft;
   }
 
-  static async getDraft(draftId: string) {
+  static async getDraft(draftId: string, actorClinicId?: string | null) {
     const draft = await prisma.documentDraft.findUnique({
       where: { id: draftId }
     });
     if (!draft) {
       throw new NotFoundError(`Draft not found with ID ${draftId}`, 'DRAFT_NOT_FOUND');
     }
+    assertSameClinic(draft.clinicId, actorClinicId);
     return draft;
   }
 
-  static async approveDraft(draftId: string, actorId: string, requestId?: string) {
+  static async updateDraft(
+    draftId: string,
+    extractedJson: any,
+    issuesJson: any,
+    actorId: string,
+    requestId?: string,
+    actorClinicId?: string | null
+  ) {
+    const existing = await prisma.documentDraft.findUnique({ where: { id: draftId } });
+    if (!existing) {
+      throw new NotFoundError(`Draft not found with ID ${draftId}`, 'DRAFT_NOT_FOUND');
+    }
+    assertSameClinic(existing.clinicId, actorClinicId);
+
+    if (existing.status === DraftStatus.APPROVED) {
+      throw new AppError('Approved drafts cannot be edited directly.', 400, 'DRAFT_ALREADY_APPROVED');
+    }
+
+    const updated = await prisma.documentDraft.update({
+      where: { id: draftId },
+      data: {
+        extractedJson,
+        issuesJson: issuesJson ?? existing.issuesJson,
+        status: DraftStatus.PENDING
+      }
+    });
+
+    await AuditService.log({
+      clinicId: existing.clinicId,
+      actorType: 'MANAGER',
+      actorId,
+      action: 'UPDATE_DOCUMENT_DRAFT',
+      entity: 'DocumentDraft',
+      entityId: existing.id,
+      beforeJson: { extractedJson: existing.extractedJson, issuesJson: existing.issuesJson },
+      afterJson: { extractedJson: updated.extractedJson, issuesJson: updated.issuesJson },
+      requestId
+    });
+
+    return updated;
+  }
+
+  static async approveDraft(draftId: string, actorId: string, requestId?: string, actorClinicId?: string | null) {
     return await prisma.$transaction(async (tx) => {
       const draft = await tx.documentDraft.findUnique({
         where: { id: draftId }
@@ -75,6 +124,7 @@ export class KnowledgeService {
       if (!draft) {
         throw new NotFoundError(`Draft not found with ID ${draftId}`, 'DRAFT_NOT_FOUND');
       }
+      assertSameClinic(draft.clinicId, actorClinicId);
 
       if (draft.status === DraftStatus.APPROVED) {
         throw new AppError('This draft has already been approved and activated.', 400, 'DRAFT_ALREADY_APPROVED');
@@ -197,11 +247,12 @@ export class KnowledgeService {
     });
   }
 
-  static async rejectDraft(draftId: string, actorId: string, requestId?: string) {
+  static async rejectDraft(draftId: string, actorId: string, requestId?: string, actorClinicId?: string | null) {
     const draft = await prisma.documentDraft.findUnique({ where: { id: draftId } });
     if (!draft) {
       throw new NotFoundError(`Draft not found with ID ${draftId}`, 'DRAFT_NOT_FOUND');
     }
+    assertSameClinic(draft.clinicId, actorClinicId);
 
     const updated = await prisma.documentDraft.update({
       where: { id: draftId },

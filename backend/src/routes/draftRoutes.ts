@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { KnowledgeService } from '../services/knowledgeService';
-import { verifyServiceAuth, resolveUser, requireRole } from '../middleware/auth';
+import { verifyServiceAuth, resolveUser, requireRole, requireClinicBoundary } from '../middleware/auth';
 import { Role } from '@prisma/client';
 import { AppError } from '../lib/errors';
 import { uuidSchema } from '../lib/validation';
@@ -18,40 +18,77 @@ const CreateDraftSchema = z.object({
   issuesJson: z.record(z.string(), z.any()).nullable().optional()
 });
 
+const UpdateDraftSchema = z.object({
+  extractedJson: z.record(z.string(), z.any()),
+  issuesJson: z.record(z.string(), z.any()).nullable().optional()
+});
+
 const ApproveDraftSchema = z.object({
   approve: z.literal(true)
 });
 
-// POST /v1/drafts
-draftRoutes.post('/v1/drafts', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const body = CreateDraftSchema.parse(req.body);
-    const actorId = req.user?.telegramId || 'UNKNOWN';
+// POST /v1/drafts (Manager only)
+draftRoutes.post(
+  '/v1/drafts',
+  requireRole(Role.MANAGER),
+  requireClinicBoundary((req) => req.body?.clinicId),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = CreateDraftSchema.parse(req.body);
+      const actorId = req.user?.telegramId || 'UNKNOWN';
 
-    const draft = await KnowledgeService.createDraft(
-      body.clinicId,
-      actorId,
-      body.fileName,
-      body.extractedJson,
-      body.issuesJson,
-      req.requestId
-    );
+      const draft = await KnowledgeService.createDraft(
+        body.clinicId,
+        actorId,
+        body.fileName,
+        body.extractedJson,
+        body.issuesJson,
+        req.requestId
+      );
 
-    res.status(201).json(draft);
-  } catch (err) {
-    next(err);
+      res.status(201).json(draft);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
-// GET /v1/drafts/:id
-draftRoutes.get('/v1/drafts/:id', async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const draft = await KnowledgeService.getDraft(req.params.id);
-    res.json(draft);
-  } catch (err) {
-    next(err);
+// GET /v1/drafts/:id (Manager only)
+draftRoutes.get(
+  '/v1/drafts/:id',
+  requireRole(Role.MANAGER),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const draft = await KnowledgeService.getDraft(req.params.id, req.user?.clinicId);
+      res.json(draft);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
+
+// PATCH /v1/drafts/:id (Manager clarify/edit draft)
+draftRoutes.patch(
+  '/v1/drafts/:id',
+  requireRole(Role.MANAGER),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = UpdateDraftSchema.parse(req.body);
+      const actorId = req.user?.telegramId || 'UNKNOWN';
+      const draft = await KnowledgeService.updateDraft(
+        req.params.id,
+        body.extractedJson,
+        body.issuesJson,
+        actorId,
+        req.requestId,
+        req.user?.clinicId
+      );
+      res.json(draft);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // POST /v1/drafts/:id/approve (Manager only)
 draftRoutes.post(
@@ -65,7 +102,7 @@ draftRoutes.post(
       }
 
       const actorId = req.user?.telegramId || 'UNKNOWN';
-      const result = await KnowledgeService.approveDraft(req.params.id, actorId, req.requestId);
+      const result = await KnowledgeService.approveDraft(req.params.id, actorId, req.requestId, req.user?.clinicId);
       res.json(result);
     } catch (err) {
       next(err);
@@ -80,7 +117,7 @@ draftRoutes.post(
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const actorId = req.user?.telegramId || 'UNKNOWN';
-      const result = await KnowledgeService.rejectDraft(req.params.id, actorId, req.requestId);
+      const result = await KnowledgeService.rejectDraft(req.params.id, actorId, req.requestId, req.user?.clinicId);
       res.json(result);
     } catch (err) {
       next(err);

@@ -122,23 +122,23 @@ Every PRD requirement ID maps to a task and test (see traceability at bottom).
 | **P-04** (Availability Calculation) | 4.2.5, 4.4.6 | `backend/tests/doctors.test.ts` | ✅ Tested (Passed) |
 | **P-05** (Confirmed Booking & No Double-Booking) | 4.2.6, 4.4.7 | `backend/tests/appointments.test.ts`, `agent/tests/test_booking.py` | ✅ Tested (Passed) |
 | **P-06** (Verified Lookup) | 4.2.7, 4.2.8, 4.4.8 | `backend/tests/appointments.test.ts` | ✅ Tested (Passed) |
-| **P-07** (Verified Cancel) | 4.2.8, 4.4.8 | `backend/tests/appointments.test.ts` | ✅ Tested (Passed) |
-| **P-08** (Verified Reschedule) | 4.2.8, 4.4.8 | `backend/tests/appointments.test.ts` | ✅ Tested (Passed) |
+| **P-07** (Verified Cancel) | 4.2.8, 4.4.8 | `backend/tests/appointments.test.ts`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
+| **P-08** (Verified Reschedule) | 4.2.8, 4.4.8 | `backend/tests/appointments.test.ts`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
 | **P-09** (Escalation to Staff) | 4.2.10, 4.4.9 | `backend/tests/escalations.test.ts`, `agent/tests/test_patient_flow.py` | ✅ Tested (Passed) |
 | **P-10** (Medical Advice & Emergency Refusal) | 4.4.3 | `agent/tests/test_safety.py`, `agent/tests/test_multilingual_intents.py` | ✅ Tested (Passed) |
 | **P-11** (Data Minimization) | 4.4.7, 4.6.3 | `agent/tests/test_booking.py`, `backend/tests/appointments.test.ts` | ✅ Tested (Passed) |
-| **M-01** (Manager Authentication / Invite Code) | 4.2.3, 4.5.1 | `backend/tests/auth.test.ts` | ✅ Tested (Passed) |
-| **M-02..M-04** (Clinic/Doctor/Schedule Config) | 4.2.4, 4.5.1 | `backend/tests/clinic.test.ts`, `backend/tests/doctors.test.ts` | ✅ Tested (Passed) |
+| **M-01** (Manager Authentication / Invite Code) | 4.2.3, 4.5.1 | `backend/tests/auth.test.ts`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
+| **M-02..M-04** (Clinic/Doctor/Schedule Config) | 4.2.4, 4.5.1 | `backend/tests/clinic.test.ts`, `backend/tests/doctors.test.ts`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
 | **M-05** (Document Upload & Validation) | 4.5.2 | `agent/tests/test_document.py` | ✅ Tested (Passed) |
 | **M-06** (Text/OCR Extraction & Pydantic Schema) | 4.5.3, 4.5.4 | `agent/tests/test_document.py` | ✅ Tested (Passed) |
-| **M-07** (Draft Review & Gap Detection) | 4.5.5 | `agent/tests/test_document.py` | ✅ Tested (Passed) |
+| **M-07** (Draft Review & Gap Detection) | 4.5.5 | `agent/tests/test_document.py`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
 | **M-08** (Explicit Approval & Activation) | 4.2.9, 4.5.6 | `backend/tests/drafts.test.ts` | ✅ Tested (Passed) |
-| **M-09** (Edit / Reject Draft) | 4.5.5 | `backend/tests/drafts.test.ts` | ✅ Tested (Passed) |
+| **M-09** (Edit / Reject Draft) | 4.5.5 | `backend/tests/drafts.test.ts`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
 | **S-01** (Telegram Webhook Secret Validation) | 4.3.1 | `agent/tests/test_webhook.py` | ✅ Tested (Passed) |
 | **S-02** (Audit Log on State Changes) | 4.2.11 | `backend/tests/appointments.test.ts`, `backend/tests/clinic.test.ts` | ✅ Tested (Passed) |
 | **S-03** (Clinic Data Isolation) | 4.2.2 | `backend/tests/clinic.test.ts` | ✅ Tested (Passed) |
 | **S-04** (Error Handling & Leaks Prevention) | 4.2.12, 4.6.2 | `backend/tests/auth.test.ts`, `agent/tests/test_safety.py` | ✅ Tested (Passed) |
-| **S-05** (Conversation State Persistence) | 4.4.1 | `agent/tests/test_booking.py` | ✅ Tested (Passed) |
-| **S-06** (Rate Limiting) | 4.6.1 | `backend/src/app.ts` | ✅ Tested (Passed) |
-| **S-07** (Structured Logging & PII Redaction) | 4.6.1 | `backend/tests/escalations.test.ts`, `backend/src/lib/logger.ts` | ✅ Tested (Passed) |
+| **S-05** (Conversation State Persistence) | 4.4.1 | `agent/tests/test_booking.py`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
+| **S-06** (Rate Limiting) | 4.6.1 | `backend/src/app.ts`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
+| **S-07** (Structured Logging & PII Redaction) | 4.6.1 | `backend/tests/escalations.test.ts`, `backend/src/lib/logger.ts`, `agent/tests/test_reschedule_and_manager.py` | ✅ Tested (Passed) |
 | **S-08** (Optional n8n Notification) | 4.6.4 | `docs/ARCHITECTURE.md`, clean decoupling verified | ✅ Tested (Passed) |

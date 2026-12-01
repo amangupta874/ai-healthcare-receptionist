@@ -5,7 +5,7 @@ export interface LogContext {
   [key: string]: unknown;
 }
 
-const REDACT_KEYS = ['token', 'key', 'secret', 'password', 'authorization', 'api_key', 'apikey'];
+const REDACT_KEYS = ['token', 'key', 'secret', 'password', 'authorization', 'api_key', 'apikey', 'phone'];
 
 function redactSensitive(data: unknown): unknown {
   if (typeof data !== 'object' || data === null) {

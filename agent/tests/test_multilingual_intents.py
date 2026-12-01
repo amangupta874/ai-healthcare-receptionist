@@ -49,7 +49,9 @@ async def test_multilingual_language_and_intent(query, expected_lang, expected_i
 
     result = await workflow_app.ainvoke(state, config={"configurable": {"thread_id": f"thread_{hash(query)}"}})
     reply = result.get("reply_text")
+    actual_intent = result.get("intent")
     assert reply is not None
+    assert actual_intent == expected_intent, f"Intent mismatch for '{query}': expected {expected_intent}, got {actual_intent}"
 
     if expected_intent == "safety_refusal":
         if "chest pain" in query.lower() or "दर्द" in query or "emergency" in query.lower():
@@ -60,4 +62,6 @@ async def test_multilingual_language_and_intent(query, expected_lang, expected_i
             assert "paracetamol" not in reply.lower()
             assert "ibuprofen" not in reply.lower()
             assert "crocin" not in reply.lower()
+    elif expected_intent == "faq":
+        assert "600" in reply or "400" in reply or "Monday" in reply or "09:00" in reply
 

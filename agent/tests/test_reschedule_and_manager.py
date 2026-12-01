@@ -1,0 +1,209 @@
+import logging
+import pytest
+from unittest.mock import AsyncMock, patch
+from fastapi.testclient import TestClient
+from app.main import app, RedactingLogFilter, _user_rate_buckets
+from app.config import settings
+from app.documents.parser import DocumentParser
+from app.graph.state import ReceptionistState
+from app.graph.workflow import workflow_app
+
+
+@pytest.mark.asyncio
+async def test_multiturn_booking_preserves_state_across_webhook_turns():
+    _user_rate_buckets.clear()
+    headers = {"x-telegram-bot-api-secret-token": settings.TELEGRAM_WEBHOOK_SECRET} if settings.TELEGRAM_WEBHOOK_SECRET else {}
+    client = TestClient(app)
+
+    def _msg(uid: int, text: str):
+        return {
+            "update_id": uid,
+            "message": {
+                "message_id": uid,
+                "date": 1700000000,
+                "from": {"id": 777001, "is_bot": False, "first_name": "Ravi"},
+                "chat": {"id": 777001, "type": "private"},
+                "text": text,
+            },
+        }
+
+    def _cb(uid: int, data: str):
+        return {
+            "update_id": uid,
+            "callback_query": {
+                "id": f"cb_{uid}",
+                "from": {"id": 777001, "is_bot": False, "first_name": "Ravi"},
+                "message": {"message_id": uid, "date": 1700000000, "chat": {"id": 777001, "type": "private"}},
+                "data": data,
+            },
+        }
+
+    with patch("app.graph.nodes.backend.get_availability", new_callable=AsyncMock) as mock_avail, \
+         patch("app.graph.nodes.backend.book_appointment", new_callable=AsyncMock) as mock_book, \
+         patch("app.main.tg_client.send_message", new_callable=AsyncMock) as mock_tg_send:
+        mock_avail.return_value = {
+            "slots": [{"startsAt": "2026-12-10T04:30:00.000Z", "endsAt": "2026-12-10T05:00:00.000Z", "formattedTime": "10:00 AM"}]
+        }
+        mock_book.return_value = {
+            "appointmentId": "appt-live-1",
+            "bookingCode": "APT-9Z2K",
+            "doctorName": "Dr. Priya Sharma",
+            "status": "BOOKED",
+        }
+
+        assert client.post("/webhook", json=_cb(1, "doc_doc1"), headers=headers).status_code == 200
+        assert "Select Date" in mock_tg_send.call_args.kwargs["text"]
+
+        assert client.post("/webhook", json=_cb(2, "date_2026-12-10"), headers=headers).status_code == 200
+        assert "Available Slots" in mock_tg_send.call_args.kwargs["text"]
+
+        assert client.post("/webhook", json=_cb(3, "slot_2026-12-10T04:30:00.000Z|10:00 AM"), headers=headers).status_code == 200
+        assert "Full Name" in mock_tg_send.call_args.kwargs["text"]
+
+        assert client.post("/webhook", json=_msg(4, "Ravi Kumar, 9876543210"), headers=headers).status_code == 200
+        confirm_text = mock_tg_send.call_args.kwargs["text"]
+        assert "Please Confirm Your Appointment" in confirm_text
+        assert "Dr. Priya Sharma" in confirm_text
+        assert "₹600" in confirm_text
+        assert mock_book.call_count == 0  # MUST NOT book before explicit confirmation
+
+        assert client.post("/webhook", json=_cb(5, "confirm_yes"), headers=headers).status_code == 200
+        assert "APT-9Z2K" in mock_tg_send.call_args.kwargs["text"]
+        mock_book.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_verified_reschedule_and_cancel_confirmation_interrupt():
+    with patch("app.graph.nodes.backend.verify_appointment", new_callable=AsyncMock) as mock_verify, \
+         patch("app.graph.nodes.backend.get_availability", new_callable=AsyncMock) as mock_avail, \
+         patch("app.graph.nodes.backend.reschedule_appointment", new_callable=AsyncMock) as mock_resched, \
+         patch("app.graph.nodes.backend.cancel_appointment", new_callable=AsyncMock) as mock_cancel:
+
+        mock_verify.return_value = {
+            "verified": True,
+            "appointment": {
+                "id": "appt-100",
+                "bookingCode": "APT-1111",
+                "doctorId": "doc1",
+                "doctorName": "Dr. Priya Sharma",
+                "specialty": "Cardiology",
+                "status": "BOOKED",
+                "startsAt": "2026-12-10T04:30:00Z",
+            },
+        }
+        mock_avail.return_value = {
+            "slots": [{"startsAt": "2026-12-11T05:30:00Z", "endsAt": "2026-12-11T06:00:00Z", "formattedTime": "11:00 AM"}]
+        }
+        mock_resched.return_value = {
+            "success": True,
+            "newBookingCode": "APT-2222",
+            "doctorName": "Dr. Priya Sharma",
+            "status": "BOOKED",
+        }
+        mock_cancel.return_value = {"success": True, "bookingCode": "APT-1111", "status": "CANCELLED"}
+
+        cfg = {"configurable": {"thread_id": "resched_cancel_thread"}}
+        # 1. Lookup
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "APT-1111 9876543210"}, config=cfg)
+        assert "APT-1111" in res["reply_text"]
+        flat = [b["callback_data"] for r in res["reply_markup"]["inline_keyboard"] for b in r]
+        assert "resched_start" in flat
+        assert "cancel_prompt" in flat
+
+        # 2. Cancel prompt interrupt does NOT cancel immediately
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "", "callback_data": "cancel_prompt", "intent": None}, config=cfg)
+        assert "Are you sure" in res["reply_text"]
+        assert mock_cancel.call_count == 0
+
+        # 3. Cancel confirmation NO keeps it
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "", "callback_data": "cancel_confirm_no", "intent": None}, config=cfg)
+        assert "NOT cancelled" in res["reply_text"]
+        assert mock_cancel.call_count == 0
+
+        # 4. Reschedule path
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "APT-1111 9876543210", "callback_data": None, "intent": None}, config=cfg)
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "", "callback_data": "resched_start", "intent": None}, config=cfg)
+        assert "Reschedule Appointment" in res["reply_text"]
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "", "callback_data": "date_2026-12-11", "intent": None}, config=cfg)
+        assert "Select New Slot" in res["reply_text"]
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "", "callback_data": "slot_2026-12-11T05:30:00Z|11:00 AM", "intent": None}, config=cfg)
+        assert "Confirm Reschedule" in res["reply_text"]
+        assert mock_resched.call_count == 0
+
+        res = await workflow_app.ainvoke({"telegram_user_id": "u1", "chat_id": 9001, "user_text": "", "callback_data": "resched_confirm_yes", "intent": None}, config=cfg)
+        assert "APT-2222" in res["reply_text"]
+        mock_resched.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_manager_console_and_draft_clarify_workflow():
+    with patch("app.graph.nodes.backend.resolve_identity", new_callable=AsyncMock) as mock_id, \
+         patch("app.graph.nodes.backend.get_draft", new_callable=AsyncMock) as mock_get_draft, \
+         patch("app.graph.nodes.backend.update_draft", new_callable=AsyncMock) as mock_upd_draft:
+
+        # 1. Patient denied manager console
+        mock_id.return_value = {"role": "PATIENT", "clinicId": "11111111-1111-1111-1111-111111111111"}
+        res = await workflow_app.ainvoke(ReceptionistState(telegram_user_id="p1", chat_id=9101, user_text="/manager"), config={"configurable": {"thread_id": "mgr_deny"}})
+        assert "Manager access required" in res["reply_text"]
+
+        # 2. Manager granted & clarify draft flow works
+        mock_id.return_value = {"role": "MANAGER", "clinicId": "11111111-1111-1111-1111-111111111111"}
+        mock_get_draft.return_value = {
+            "id": "draft-1",
+            "extractedJson": {"timings": None, "doctors": [{"name": "Dr. Verma", "specialty": "Dental", "consultationFee": None}], "rules": [], "faqCandidates": [], "issues": {"missing": ["Fee missing"], "conflicts": []}},
+        }
+        mock_upd_draft.return_value = {"id": "draft-1"}
+
+        cfg = {"configurable": {"thread_id": "mgr_allow"}}
+        res = await workflow_app.ainvoke({"telegram_user_id": "m1", "chat_id": 9102, "user_text": "/manager", "callback_data": None, "intent": None}, config=cfg)
+        assert "Manager Console" in res["reply_text"]
+
+        res = await workflow_app.ainvoke({"telegram_user_id": "m1", "chat_id": 9102, "user_text": "", "callback_data": "draft_clarify_draft-1", "intent": None}, config=cfg)
+        assert "Reply with your clarification" in res["reply_text"]
+
+        res = await workflow_app.ainvoke({"telegram_user_id": "m1", "chat_id": 9102, "user_text": "Dr. Verma consultation fee is 500", "callback_data": None, "intent": None}, config=cfg)
+        assert "Updated Draft Preview" in res["reply_text"]
+        mock_upd_draft.assert_called_once()
+
+
+def test_rate_limiter_and_log_redaction():
+    _user_rate_buckets.clear()
+    headers = {"x-telegram-bot-api-secret-token": settings.TELEGRAM_WEBHOOK_SECRET} if settings.TELEGRAM_WEBHOOK_SECRET else {}
+    client = TestClient(app)
+
+    payload = {
+        "update_id": 999,
+        "message": {
+            "message_id": 999,
+            "date": 1700000000,
+            "from": {"id": 888999, "is_bot": False, "first_name": "Flood"},
+            "chat": {"id": 888999, "type": "private"},
+            "text": "What are the clinic timings?",
+        },
+    }
+
+    with patch("app.main.tg_client.send_message", new_callable=AsyncMock):
+        for _ in range(20):
+            resp = client.post("/webhook", json=payload, headers=headers)
+            assert resp.status_code == 200
+            assert resp.json()["status"] == "success"
+
+        blocked = client.post("/webhook", json=payload, headers=headers)
+        assert blocked.status_code == 200
+        assert blocked.json()["status"] == "rate_limited"
+
+    # Log filter redacts bot tokens and mobile numbers
+    filt = RedactingLogFilter()
+    rec = logging.LogRecord("httpx", logging.INFO, "", 0, "POST https://api.telegram.org/bot123456:ABC_xyz/sendMessage phone 9876543210", None, None)
+    filt.filter(rec)
+    assert "ABC_xyz" not in rec.msg
+    assert "9876543210" not in rec.msg
+    assert "bot[REDACTED]" in rec.msg
+    assert "[PHONE_REDACTED]" in rec.msg
+
+
+def test_document_clarification_fallback():
+    draft = {"timings": None, "doctors": [{"name": "Dr. Patel", "specialty": "Pediatrics", "consultationFee": None}], "rules": [], "faqCandidates": [], "issues": {"missing": ["Doctor fee missing"], "conflicts": []}}
+    updated = DocumentParser.apply_clarification(draft, "Dr. Patel fee is 650")
+    assert updated["doctors"][0]["consultationFee"] == 650.0
+    assert updated["issues"]["missing"] == []

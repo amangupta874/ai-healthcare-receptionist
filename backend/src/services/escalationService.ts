@@ -1,5 +1,6 @@
 import { prisma } from '../lib/prisma';
 import { EscalationStatus } from '@prisma/client';
+import { ForbiddenError, NotFoundError } from '../lib/errors';
 import { logger } from '../lib/logger';
 import { AuditService } from './auditService';
 
@@ -44,7 +45,19 @@ export class EscalationService {
       requestId: dto.requestId
     });
 
-    return escalation;
+    // Include linked managers/staff Telegram IDs so the Telegram agent can notify clinic staff
+    const staffRecipients = await prisma.user.findMany({
+      where: {
+        clinicId: dto.clinicId,
+        role: { in: ['MANAGER', 'STAFF'] }
+      },
+      select: { telegramId: true }
+    });
+
+    return {
+      ...escalation,
+      notifyTelegramIds: staffRecipients.map((u) => u.telegramId)
+    };
   }
 
   static async listEscalations(clinicId: string, status?: EscalationStatus) {
@@ -55,6 +68,35 @@ export class EscalationService {
       },
       orderBy: { createdAt: 'desc' }
     });
+  }
+
+  static async resolveEscalation(id: string, actorId: string, actorClinicId?: string | null, requestId?: string) {
+    const existing = await prisma.escalation.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundError(`Escalation not found with ID ${id}`, 'ESCALATION_NOT_FOUND');
+    }
+    if (actorClinicId && existing.clinicId !== actorClinicId) {
+      throw new ForbiddenError('Access denied: Cannot resolve escalation of another clinic', 'CROSS_CLINIC_DENIED');
+    }
+
+    const updated = await prisma.escalation.update({
+      where: { id },
+      data: { status: EscalationStatus.RESOLVED }
+    });
+
+    await AuditService.log({
+      clinicId: existing.clinicId,
+      actorType: 'MANAGER',
+      actorId,
+      action: 'RESOLVE_ESCALATION',
+      entity: 'Escalation',
+      entityId: id,
+      beforeJson: { status: existing.status },
+      afterJson: { status: updated.status },
+      requestId
+    });
+
+    return updated;
   }
 }
 

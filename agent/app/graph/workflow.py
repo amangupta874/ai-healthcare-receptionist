@@ -1,4 +1,3 @@
-from typing import Dict, Any, Literal
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.memory import MemorySaver
 from app.graph.state import ReceptionistState
@@ -13,47 +12,67 @@ from app.graph.nodes import (
     booking_flow_node,
     booking_execute_node,
     appointment_support_node,
+    cancel_prompt_node,
     execute_cancel_node,
-    escalation_node
+    reschedule_flow_node,
+    reschedule_execute_node,
+    manager_menu_node,
+    manager_action_node,
+    escalation_node,
 )
+
 
 def route_after_safety(state: ReceptionistState) -> str:
     if not state.is_safe:
         return "safety_refusal"
     return "intent_router"
 
+
 def route_intent(state: ReceptionistState) -> str:
     intent = state.intent or "unknown"
 
     if intent == "safety_refusal":
         return "safety_refusal"
-    elif intent in ["start", "menu", "cancel_flow"]:
+    if intent in ["start", "menu", "cancel_flow"]:
         return "start_menu"
-    elif intent in ["doctors", "select_doctor"]:
+    if intent == "doctors":
         return "doctor_discovery"
-    elif intent == "faq":
+    if intent == "faq":
         return "faq"
-    elif intent in ["book", "select_date", "select_slot"]:
+    if intent in ["select_doctor", "book"]:
         return "booking_flow"
-    elif intent == "confirm_booking":
+    if intent in ["select_date", "select_slot"]:
+        return "reschedule_flow" if state.pending_action == "reschedule" else "booking_flow"
+    if intent == "confirm_booking":
         return "booking_execute"
-    elif intent in ["lookup", "cancel", "reschedule"]:
+    if intent in ["lookup", "cancel", "reschedule"]:
         return "appointment_support"
-    elif intent == "execute_cancel":
+    if intent == "cancel_prompt":
+        return "cancel_prompt"
+    if intent == "execute_cancel":
         return "execute_cancel"
-    elif intent in ["talk_to_staff", "staff", "menu_staff", "unknown"]:
+    if intent == "resched_start":
+        return "reschedule_flow"
+    if intent == "execute_reschedule":
+        return "reschedule_execute"
+    if intent == "manager_menu":
+        return "manager_menu"
+    if intent == "manager_action":
+        return "manager_action"
+    if intent in ["talk_to_staff", "staff", "menu_staff", "unknown"]:
         return "escalation"
     return "start_menu"
+
 
 def route_after_faq(state: ReceptionistState) -> str:
     if state.escalate_to_staff:
         return "escalation"
     return END
 
+
 def build_workflow():
     builder = StateGraph(ReceptionistState)
 
-    # Add nodes
     builder.add_node("ingest", ingest_node)
     builder.add_node("safety_gate", safety_gate_node)
     builder.add_node("safety_refusal", safety_refusal_node)
@@ -64,10 +83,14 @@ def build_workflow():
     builder.add_node("booking_flow", booking_flow_node)
     builder.add_node("booking_execute", booking_execute_node)
     builder.add_node("appointment_support", appointment_support_node)
+    builder.add_node("cancel_prompt", cancel_prompt_node)
     builder.add_node("execute_cancel", execute_cancel_node)
+    builder.add_node("reschedule_flow", reschedule_flow_node)
+    builder.add_node("reschedule_execute", reschedule_execute_node)
+    builder.add_node("manager_menu", manager_menu_node)
+    builder.add_node("manager_action", manager_action_node)
     builder.add_node("escalation", escalation_node)
 
-    # Add edges
     builder.add_edge(START, "ingest")
     builder.add_edge("ingest", "safety_gate")
 
@@ -76,8 +99,8 @@ def build_workflow():
         route_after_safety,
         {
             "safety_refusal": "safety_refusal",
-            "intent_router": "intent_router"
-        }
+            "intent_router": "intent_router",
+        },
     )
 
     builder.add_conditional_edges(
@@ -91,31 +114,41 @@ def build_workflow():
             "booking_flow": "booking_flow",
             "booking_execute": "booking_execute",
             "appointment_support": "appointment_support",
+            "cancel_prompt": "cancel_prompt",
             "execute_cancel": "execute_cancel",
-            "escalation": "escalation"
-        }
+            "reschedule_flow": "reschedule_flow",
+            "reschedule_execute": "reschedule_execute",
+            "manager_menu": "manager_menu",
+            "manager_action": "manager_action",
+            "escalation": "escalation",
+        },
     )
 
     builder.add_conditional_edges(
         "faq",
         route_after_faq,
-        {
-            "escalation": "escalation",
-            END: END
-        }
+        {"escalation": "escalation", END: END},
     )
 
-    builder.add_edge("safety_refusal", END)
-    builder.add_edge("start_menu", END)
-    builder.add_edge("doctor_discovery", END)
-    builder.add_edge("booking_flow", END)
-    builder.add_edge("booking_execute", END)
-    builder.add_edge("appointment_support", END)
-    builder.add_edge("execute_cancel", END)
-    builder.add_edge("escalation", END)
+    for terminal_node in (
+        "safety_refusal",
+        "start_menu",
+        "doctor_discovery",
+        "booking_flow",
+        "booking_execute",
+        "appointment_support",
+        "cancel_prompt",
+        "execute_cancel",
+        "reschedule_flow",
+        "reschedule_execute",
+        "manager_menu",
+        "manager_action",
+        "escalation",
+    ):
+        builder.add_edge(terminal_node, END)
 
     checkpointer = MemorySaver()
     return builder.compile(checkpointer=checkpointer)
 
-workflow_app = build_workflow()
 
+workflow_app = build_workflow()

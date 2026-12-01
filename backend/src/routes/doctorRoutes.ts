@@ -24,6 +24,11 @@ const CreateScheduleSchema = z.object({
   slotMinutes: z.number().int().positive().optional()
 });
 
+const CreateLeaveSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  reason: z.string().optional()
+});
+
 // GET /v1/doctors/:id
 doctorRoutes.get('/v1/doctors/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -42,7 +47,7 @@ doctorRoutes.patch(
     try {
       const body = UpdateDoctorSchema.parse(req.body);
       const actorId = req.user?.telegramId || 'UNKNOWN';
-      const doctor = await DoctorService.updateDoctor(req.params.id, body, actorId, req.requestId);
+      const doctor = await DoctorService.updateDoctor(req.params.id, body, actorId, req.requestId, req.user?.clinicId);
       res.json(doctor);
     } catch (err) {
       next(err);
@@ -68,8 +73,24 @@ doctorRoutes.post(
     try {
       const body = CreateScheduleSchema.parse(req.body);
       const actorId = req.user?.telegramId || 'UNKNOWN';
-      const schedule = await DoctorService.addSchedule(req.params.id, body, actorId, req.requestId);
+      const schedule = await DoctorService.addSchedule(req.params.id, body, actorId, req.requestId, req.user?.clinicId);
       res.status(201).json(schedule);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// POST /v1/doctors/:id/leaves (Manager only)
+doctorRoutes.post(
+  '/v1/doctors/:id/leaves',
+  requireRole(Role.MANAGER),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const body = CreateLeaveSchema.parse(req.body);
+      const actorId = req.user?.telegramId || 'UNKNOWN';
+      const leave = await DoctorService.addLeave(req.params.id, body, actorId, req.requestId, req.user?.clinicId);
+      res.status(201).json(leave);
     } catch (err) {
       next(err);
     }

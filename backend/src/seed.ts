@@ -166,6 +166,15 @@ export async function seed() {
   });
   console.log(`✅ Manager invite code seeded: ${inviteCodeStr}`);
 
+  // 5. Ensure PostgreSQL partial unique index for active BOOKED slots
+  await prisma.$executeRawUnsafe(`DROP INDEX IF EXISTS "appointments_doctorId_startsAt_key";`);
+  await prisma.$executeRawUnsafe(`
+    CREATE UNIQUE INDEX IF NOT EXISTS appointments_doctor_slot_booked_idx
+    ON appointments ("doctorId", "startsAt")
+    WHERE status = 'BOOKED';
+  `);
+  console.log('✅ Partial unique index appointments_doctor_slot_booked_idx verified.');
+
   console.log('🎉 Seeding completed successfully!');
 }
 

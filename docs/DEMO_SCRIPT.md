@@ -49,30 +49,30 @@
   7. **Show Result**: Booking code generated: `APT-XXXX`.
   8. Point out: The slot is locked; double-booking is mathematically prevented by the database constraint.
 
-### Step 5: Verified Appointment Lookup & Cancellation
+### Step 5: Verified Appointment Lookup, Reschedule & Cancellation
 - **Action**: Click `[📋 My Appointment]`.
 - **Flow**:
   1. Enter: `APT-XXXX 9876543210`.
   2. Show appointment details: Dr. Priya Sharma, Status: BOOKED.
-  3. Click `[❌ Cancel Appointment]`.
-  4. Click `[✅ Yes, Cancel]`.
-  5. Show: Appointment cancelled and slot immediately released back into available inventory.
+  3. (Optional Reschedule): Click `[🔄 Reschedule Appointment]` -> pick new Date & Slot -> Confirm `[✅ Yes, Reschedule]`.
+  4. Click `[❌ Cancel Appointment]` -> Confirm interrupt `[✅ Yes, Cancel It]`.
+  5. Show: Appointment cancelled and slot immediately released back into available inventory (partial unique index allows re-booking).
 
-### Step 6: Clinic Manager Ingestion & Policy Approval
-- **Action 1 (Manager Linking)**: Send `/link MANAGER1`.
-  - Show that the bot elevates the Telegram account to `MANAGER` for City Care Clinic.
-- **Action 2 (Document Ingestion)**: Send a sample policy PDF/DOCX into the chat.
-  - Show the bot extracting text, running OCR, parsing rules, timings, and fees into a structured DRAFT.
-  - Highlight that the bot surfaces missing fees or conflicting timings as a gap for the manager to review.
+### Step 6: Clinic Manager Console, Document Ingestion & Clarify/Approve
+- **Action 1 (Manager Linking & Console)**: Send `/link MANAGER1`, then `/manager`.
+  - Show that the bot elevates the Telegram account to `MANAGER` for City Care Clinic and displays the interactive Manager Console (`Update Clinic Info`, `Add New Doctor`, `Add Schedule / Leave`, `Open Escalations`).
+- **Action 2 (Document Ingestion)**: Send a sample policy PDF/DOCX into the chat (e.g. `sample_docs/City_Care_Clinic_Policy_2026.docx`).
+  - Show the bot extracting text, running OCR if scanned, parsing rules, timings, and fees into a structured DRAFT.
+  - Highlight that the bot surfaces missing fees or conflicting timings and offers `[✏️ Clarify / Edit Gaps]`.
 - **Action 3 (Explicit Approval)**: Click `[✅ Approve & Activate]`.
   - Show that the items are instantly live for patient Q&A!
 
 ---
 
 ## Part 3: Evaluation Summary
-- 60 automated tests passing (24 Backend, 36 Agent).
+- 68 automated tests passing (27 Backend Jest, 41 Agent Pytest).
 - End-to-end booking in < 45 seconds.
 - 100% human confirmation enforced.
-- 0 medical advice given.
+- 0 medical advice given; 0 high/critical dependency vulnerabilities.
 - Ready for questions from the evaluation committee.
 

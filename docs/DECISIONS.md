@@ -42,12 +42,12 @@ This log records all key technical and product decisions, context, and rationale
 
 ## DEC-005: LLM Provider and Model Selection
 - **Context**: The agent needs high-speed multilingual comprehension (Hindi, English, Hinglish), reliable JSON schema adherence, and low latency for chat responses.
-- **Decision**: Google Gemini 2.5 Flash (`gemini-2.5-flash`) via the Google GenAI SDK / LangChain integration.
+- **Decision**: Google Gemini 3.8 Flash (`gemini-3.8-flash`) via `langchain-google-genai` (`ChatGoogleGenerativeAI`), with timeout-bounded graceful deterministic fallback.
 - **Rationale**:
-  - Extremely fast response times (typically <1.2 seconds), critical for chat UX.
-  - Superior native performance on Indian languages (Hindi Devanagari and Romanized Hinglish).
-  - Robust structured JSON output for tool calling and document draft extraction.
-  - Active verified API key present in `.env`.
+  - Low latency response times for chat UX and structured Pydantic JSON outputs.
+  - Native understanding of Indian languages (Devanagari Hindi and Romanized Hinglish).
+  - Updated from `gemini-2.5-flash` after Google deprecated `gemini-2.5-flash` for new keys (`404 NOT_FOUND`).
+  - Active verified API key configured in `.env`.
 
 ---
 

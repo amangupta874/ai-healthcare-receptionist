@@ -36,10 +36,11 @@ class ReceptionistState(BaseModel):
     booking_code: Optional[str] = None
     appointment_id: Optional[str] = None
     pending_draft_id: Optional[str] = None
+    manager_target_doctor_id: Optional[str] = None
     verification_attempts: int = 0
 
     # Human-in-the-loop explicit confirmation state
-    pending_action: Optional[str] = None # "book", "cancel", "reschedule", "approve_draft"
+    pending_action: Optional[str] = None # "book", "cancel", "reschedule", "clarify_draft", "mgr_clinic", "mgr_add_doc", "mgr_sched"
     confirmation_id: Optional[str] = None
     is_confirmed: Optional[bool] = None
 

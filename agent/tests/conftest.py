@@ -9,7 +9,9 @@ def mock_external_services():
          patch("app.telegram.client.TelegramClient.get_file", new_callable=AsyncMock) as mock_get_file, \
          patch("app.telegram.client.TelegramClient.download_file", new_callable=AsyncMock) as mock_download, \
          patch("app.graph.nodes.backend.resolve_identity", new_callable=AsyncMock) as mock_res, \
+         patch("app.graph.nodes.backend.get_clinic_profile", new_callable=AsyncMock) as mock_clinic, \
          patch("app.graph.nodes.backend.get_doctors", new_callable=AsyncMock) as mock_docs, \
+         patch("app.graph.nodes.backend.get_doctor", new_callable=AsyncMock) as mock_doc, \
          patch("app.graph.nodes.backend.get_clinic_knowledge", new_callable=AsyncMock) as mock_know, \
          patch("app.graph.nodes.backend.create_escalation", new_callable=AsyncMock) as mock_esc:
 
@@ -22,10 +24,21 @@ def mock_external_services():
             "role": "PATIENT",
             "clinicId": "11111111-1111-1111-1111-111111111111"
         }
+        mock_clinic.return_value = {
+            "id": "11111111-1111-1111-1111-111111111111",
+            "name": "City Care Clinic",
+            "phone": "+91 98765 43210"
+        }
         mock_docs.return_value = [
             {"id": "doc1", "name": "Dr. Priya Sharma", "specialty": "Cardiology", "consultationFee": 600},
             {"id": "doc2", "name": "Dr. Rajesh Verma", "specialty": "General Physician", "consultationFee": 400}
         ]
+        mock_doc.return_value = {
+            "id": "doc1",
+            "name": "Dr. Priya Sharma",
+            "specialty": "Cardiology",
+            "consultationFee": 600
+        }
         mock_know.return_value = [
             {
                 "id": "k1",

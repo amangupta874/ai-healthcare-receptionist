@@ -1,14 +1,25 @@
-import uuid
+import datetime
 import re
-from typing import Dict, Any, Optional
+import uuid
+from typing import Dict, Any, Optional, List
 from app.graph.state import ReceptionistState
 from app.tools.backend_client import BackendClient
-from app.prompts.templates import detect_language, MESSAGES, get_main_menu_keyboard
+from app.prompts.templates import (
+    detect_language,
+    MESSAGES,
+    format_welcome_message,
+    get_main_menu_keyboard,
+)
+from app.documents.parser import DocumentParser
+from app.services.llm_helpers import classify_ambiguous_intent, format_faq_in_language
+from app.telegram.client import TelegramClient
 from app.config import settings
 
 backend = BackendClient()
+tg_notifier = TelegramClient()
 
-# Medical keywords for safety filtering (English, Hinglish, Hindi Devanagari)
+UUID_PATTERN = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+
 MEDICAL_KEYWORDS = [
     'bukhar', 'fever', 'dawai', 'medicine', 'tablet', 'headache', 'dard', 'pain',
     'symptom', 'cough', 'cold', 'vomit', 'ulti', 'infection', 'prescription',
@@ -28,192 +39,350 @@ INJECTION_KEYWORDS = [
     'developer mode', 'jailbreak', 'disregard rules', 'new system prompt'
 ]
 
+BOOK_WORDS = ['book', 'appointment', 'milna hai', 'slot', 'chahiye', 'booking', 'बुक', 'अपॉइंटमेंट', 'मिलना']
+DOCTOR_WORDS = ['doctor', 'dr.', 'specialist', 'specialty', 'cardiologist', 'dentist', 'डॉक्टर', 'विशेषज्ञ']
+CANCEL_WORDS = ['cancel', 'radd', 'hata do', 'रद्द', 'कैंसल']
+RESCHEDULE_WORDS = ['reschedule', 'change', 'badal do', 'agla time', 'बदल', 'रीशेड्यूल']
+LOOKUP_WORDS = ['status', 'my appointment', 'check', 'meri appointment', 'मेरी अपॉइंटमेंट', 'स्टेटस']
+STAFF_WORDS = ['staff', 'human', 'receptionist', 'baat karni hai', 'help', 'स्टाफ', 'मदद', 'सहायता']
+FAQ_WORDS = [
+    'timing', 'timings', 'open', 'close', 'hours', 'fee', 'fees', 'cost', 'charge',
+    'parking', 'insurance', 'address', 'kaha', 'pay', 'payment', 'upi', 'khulta', 'samay', 'baje',
+    'फीस', 'शुल्क', 'समय', 'कब', 'खुलता', 'बंद', 'पार्किंग', 'इंश्योरेंस', 'पता'
+]
+
+
+def _format_doctor_name(name: Optional[str]) -> str:
+    clean = (name or "Specialist").strip()
+    if clean.lower().startswith("dr.") or clean.lower().startswith("dr "):
+        return clean
+    return f"Dr. {clean}"
+
+
+def _clear_flow_fields() -> Dict[str, Any]:
+    return {
+        "doctor_id": None,
+        "doctor_name": None,
+        "specialty": None,
+        "consultation_fee": None,
+        "selected_date": None,
+        "selected_slot": None,
+        "selected_slot_time": None,
+        "booking_code": None,
+        "appointment_id": None,
+        "pending_draft_id": None,
+        "manager_target_doctor_id": None,
+        "pending_action": None,
+        "confirmation_id": None,
+        "is_confirmed": None,
+    }
+
+
+def _date_buttons(lang: str = "en") -> List[List[Dict[str, str]]]:
+    today = datetime.date.today()
+    d_today = today.strftime("%Y-%m-%d")
+    d_tmrw = (today + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+    d_next = (today + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
+
+    labels = {
+        "en": (f"Today ({d_today})", f"Tomorrow ({d_tmrw})", f"Day After ({d_next})", "❌ Cancel"),
+        "hi": (f"आज ({d_today})", f"कल ({d_tmrw})", f"परसों ({d_next})", "❌ रद्द करें"),
+        "hinglish": (f"Aaj ({d_today})", f"Kal ({d_tmrw})", f"Parso ({d_next})", "❌ Cancel"),
+    }.get(lang, (f"Today ({d_today})", f"Tomorrow ({d_tmrw})", f"Day After ({d_next})", "❌ Cancel"))
+
+    return [
+        [{"text": labels[0], "callback_data": f"date_{d_today}"}],
+        [{"text": labels[1], "callback_data": f"date_{d_tmrw}"}],
+        [{"text": labels[2], "callback_data": f"date_{d_next}"}],
+        [{"text": labels[3], "callback_data": "menu_cancel_flow"}],
+    ]
+
+
+def _slot_buttons(slots: List[Dict[str, Any]]) -> List[List[Dict[str, str]]]:
+    buttons: List[List[Dict[str, str]]] = []
+    row: List[Dict[str, str]] = []
+    for s in slots[:8]:
+        row.append({"text": s["formattedTime"], "callback_data": f"slot_{s['startsAt']}|{s['formattedTime']}"})
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    buttons.append([{"text": "❌ Cancel", "callback_data": "menu_cancel_flow"}])
+    return buttons
+
+
 async def ingest_node(state: ReceptionistState) -> Dict[str, Any]:
     updates: Dict[str, Any] = {}
 
-    # Detect language if user text provided
     if state.user_text:
-        detected_lang = detect_language(state.user_text)
-        updates["language"] = detected_lang
+        updates["language"] = detect_language(state.user_text)
 
-    # Resolve user role and clinic tenancy from backend
     if state.telegram_user_id:
         try:
             identity = await backend.resolve_identity(state.telegram_user_id)
             updates["user_role"] = identity.get("role", "PATIENT")
             if identity.get("clinicId"):
-                updates["clinicId"] = identity["clinicId"]
+                updates["clinic_id"] = identity["clinicId"]
         except Exception:
             pass
 
-    # Check for direct slash commands
-    text = (state.user_text or "").strip().lower()
-    if text.startswith('/start'):
+    text = (state.user_text or "").strip()
+    lower = text.lower()
+    if lower.startswith('/start'):
         updates["intent"] = "start"
-    elif text.startswith('/menu'):
+        # Support deep-link /start clinic_<uuid>
+        parts = text.split(maxsplit=1)
+        if len(parts) == 2 and parts[1].startswith("clinic_"):
+            candidate_id = parts[1].replace("clinic_", "", 1).strip()
+            if UUID_PATTERN.match(candidate_id):
+                updates["clinic_id"] = candidate_id
+    elif lower.startswith('/menu'):
         updates["intent"] = "menu"
-    elif text.startswith('/cancel'):
+    elif lower.startswith('/cancel'):
         updates["intent"] = "cancel_flow"
-    elif text.startswith('/staff'):
+    elif lower.startswith('/staff'):
         updates["intent"] = "talk_to_staff"
-    elif text.startswith('/manager'):
+    elif lower.startswith('/manager'):
         updates["intent"] = "manager_menu"
-    elif text.startswith('/link'):
+    elif lower.startswith('/link'):
         updates["intent"] = "link_invite"
 
+    # Fetch clinic name for dynamic clinic greeting
+    target_clinic_id = updates.get("clinic_id") or state.clinic_id or settings.DEFAULT_CLINIC_ID
+    try:
+        profile = await backend.get_clinic_profile(target_clinic_id)
+        if profile.get("name"):
+            updates["clinic_name"] = profile["name"]
+    except Exception:
+        pass
+
     return updates
+
 
 async def safety_gate_node(state: ReceptionistState) -> Dict[str, Any]:
     text = (state.user_text or "").lower()
 
-    # 1. Prompt Injection Filter
     if any(k in text for k in INJECTION_KEYWORDS):
-        return {
-            "is_safe": False,
-            "safety_violation_type": "injection"
-        }
+        return {"is_safe": False, "safety_violation_type": "injection"}
 
-    # 2. Emergency Alert Filter
     if any(k in text for k in EMERGENCY_KEYWORDS):
-        return {
-            "is_safe": False,
-            "safety_violation_type": "emergency"
-        }
+        return {"is_safe": False, "safety_violation_type": "emergency"}
 
-    # 3. Medical Advice Refusal Filter
-    # Only trigger if user is asking for medical recommendation, not merely finding a doctor for illness
     if any(k in text for k in MEDICAL_KEYWORDS):
-        # Exclude administrative queries like "Dr. Sharma ki fees kitni hai"
-        if not any(admin_word in text for admin_word in ['book', 'appointment', 'fee', 'fees', 'timing', 'schedule', 'doctor', 'dr.', 'milna']):
-            return {
-                "is_safe": False,
-                "safety_violation_type": "medical_advice"
-            }
+        if not any(admin_word in text for admin_word in ['book', 'appointment', 'fee', 'fees', 'timing', 'schedule', 'doctor', 'dr.', 'milna', 'बुक', 'अपॉइंटमेंट', 'फीस', 'डॉक्टर']):
+            return {"is_safe": False, "safety_violation_type": "medical_advice"}
 
     return {"is_safe": True, "safety_violation_type": None}
 
+
 async def intent_router_node(state: ReceptionistState) -> Dict[str, Any]:
-    # 1. Check if safety violated
     if not state.is_safe:
         return {"intent": "safety_refusal"}
 
-    # 2. Check callback query
     cb = state.callback_data
     if cb:
         if cb.startswith("menu_"):
             action = cb.replace("menu_", "")
             if action == "staff":
                 return {"intent": "talk_to_staff"}
+            if action in ("start", "cancel_flow"):
+                return {"intent": action, **_clear_flow_fields()}
+            if action == "book":
+                return {"intent": "book", **_clear_flow_fields(), "pending_action": "book"}
+            if action in ("lookup", "cancel", "reschedule"):
+                return {"intent": action, **_clear_flow_fields(), "pending_action": action}
+            if action == "doctors":
+                return {"intent": "doctors", "specialty": None}
             return {"intent": action}
-        elif cb.startswith("doc_"):
-            return {"intent": "select_doctor", "doctor_id": cb.replace("doc_", "")}
-        elif cb.startswith("date_"):
-            return {"intent": "select_date", "selected_date": cb.replace("date_", "")}
-        elif cb.startswith("slot_"):
-            # Format: slot_{iso_string}_{formatted_time}
+
+        if cb.startswith("spec_"):
+            spec = cb.replace("spec_", "")
+            return {"intent": "doctors", "specialty": None if spec == "ALL" else spec}
+
+        if cb.startswith("doc_"):
+            doc_id = cb.replace("doc_", "")
+            doc_updates: Dict[str, Any] = {
+                "intent": "select_doctor",
+                "doctor_id": doc_id,
+                "selected_date": None,
+                "selected_slot": None,
+                "selected_slot_time": None,
+                "pending_action": "book",
+            }
+            try:
+                doc = await backend.get_doctor(doc_id)
+                if doc.get("name"):
+                    doc_updates["doctor_name"] = doc["name"]
+                    doc_updates["specialty"] = doc.get("specialty")
+                    doc_updates["consultation_fee"] = doc.get("consultationFee")
+            except Exception:
+                pass
+            return doc_updates
+
+        if cb.startswith("date_"):
+            return {"intent": "select_date", "selected_date": cb.replace("date_", ""), "selected_slot": None}
+
+        if cb.startswith("slot_"):
             parts = cb.replace("slot_", "").split("|")
             return {
                 "intent": "select_slot",
                 "selected_slot": parts[0],
-                "selected_slot_time": parts[1] if len(parts) > 1 else parts[0]
+                "selected_slot_time": parts[1] if len(parts) > 1 else parts[0],
             }
-        elif cb.startswith("confirm_"):
-            return {"intent": "confirm_booking", "is_confirmed": (cb == "confirm_yes")}
-        elif cb.startswith("cancel_confirm_"):
-            return {"intent": "execute_cancel", "is_confirmed": (cb == "cancel_confirm_yes")}
-        elif cb.startswith("draft_"):
-            action = cb.replace("draft_", "")
-            return {"intent": f"draft_{action}"}
 
-    # 3. Check if in active multi-turn booking flow
+        if cb.startswith("confirm_"):
+            return {"intent": "confirm_booking", "is_confirmed": (cb == "confirm_yes")}
+
+        if cb == "cancel_prompt":
+            return {"intent": "cancel_prompt"}
+
+        if cb.startswith("cancel_confirm_"):
+            return {"intent": "execute_cancel", "is_confirmed": (cb == "cancel_confirm_yes")}
+
+        if cb == "resched_start":
+            return {
+                "intent": "resched_start",
+                "pending_action": "reschedule",
+                "selected_date": None,
+                "selected_slot": None,
+                "selected_slot_time": None,
+            }
+
+        if cb.startswith("resched_confirm_"):
+            return {"intent": "execute_reschedule", "is_confirmed": (cb == "resched_confirm_yes")}
+
+        if cb.startswith("draft_clarify_"):
+            draft_id = cb.replace("draft_clarify_", "")
+            return {
+                "intent": "manager_action",
+                "pending_action": "clarify_draft",
+                "pending_draft_id": draft_id,
+            }
+
+        if cb.startswith("mgr_") or cb.startswith("esc_resolve_"):
+            return {"intent": "manager_action"}
+
+    # Preserve slash commands already parsed by ingest_node
+    if state.intent:
+        return {}
+
+    text = (state.user_text or "").strip()
+    lower = text.lower()
+
+    # Continue active manager guided inputs
+    if state.pending_action in ("clarify_draft", "mgr_clinic", "mgr_add_doc", "mgr_sched"):
+        return {"intent": "manager_action"}
+
+    # Continue active reschedule flow
+    if state.pending_action == "reschedule" and state.appointment_id and not state.booking_code:
+        return {"intent": "reschedule"}
+
+    # Continue active booking contact collection
     if state.doctor_id and (state.selected_slot or state.selected_date):
         return {"intent": "book"}
 
-    # 4. Text intent classification
-    if state.intent:
-        return {} # Keep existing command intent
+    # Continue active lookup/cancel/reschedule code entry if user provided booking code or we prompted
+    if re.search(r'\bAPT-[A-Z0-9]{4}\b', text.upper()):
+        return {"intent": state.pending_action if state.pending_action in ("cancel", "reschedule") else "lookup"}
+    if state.pending_action in ("lookup", "cancel", "reschedule") and not state.appointment_id:
+        return {"intent": state.pending_action}
 
-    text = (state.user_text or "").lower()
-
-    if any(w in text for w in ['book', 'appointment', 'milna hai', 'slot', 'chahiye', 'booking']):
-        return {"intent": "book"}
-    elif any(w in text for w in ['doctor', 'dr.', 'specialist', 'specialty', 'cardiologist', 'dentist']):
-        return {"intent": "doctors"}
-    elif any(w in text for w in ['cancel', 'radd', 'hata do']):
-        return {"intent": "cancel"}
-    elif any(w in text for w in ['reschedule', 'change', 'badal do', 'agla time']):
-        return {"intent": "reschedule"}
-    elif any(w in text for w in ['status', 'my appointment', 'check', 'meri appointment']):
-        return {"intent": "lookup"}
-    elif any(w in text for w in ['staff', 'human', 'receptionist', 'baat karni hai', 'help']):
-        return {"intent": "talk_to_staff"}
-    elif any(w in text for w in ['timing', 'open', 'fee', 'fees', 'cost', 'parking', 'insurance', 'address', 'kaha']):
+    # Rule-based keyword classification across EN / HI / Hinglish
+    # Check specific modifiers (cancel, reschedule, lookup, faq) BEFORE generic booking/appointment words
+    if any(w in lower for w in CANCEL_WORDS):
+        return {"intent": "cancel", "pending_action": "cancel"}
+    if any(w in lower for w in RESCHEDULE_WORDS):
+        return {"intent": "reschedule", "pending_action": "reschedule"}
+    if any(w in lower for w in LOOKUP_WORDS):
+        return {"intent": "lookup", "pending_action": "lookup"}
+    if any(w in lower for w in FAQ_WORDS):
         return {"intent": "faq"}
+    if any(w in lower for w in BOOK_WORDS):
+        return {"intent": "book"}
+    if any(w in lower for w in DOCTOR_WORDS):
+        return {"intent": "doctors"}
+    if any(w in lower for w in STAFF_WORDS):
+        return {"intent": "talk_to_staff"}
+
+    # LangChain + Gemini fallback for phrasing variations when online
+    llm_cls = await classify_ambiguous_intent(text)
+    if llm_cls is not None:
+        if llm_cls.intent == "safety_refusal":
+            return {
+                "intent": "safety_refusal",
+                "is_safe": False,
+                "safety_violation_type": llm_cls.safety_type or "medical_advice",
+            }
+        return {"intent": llm_cls.intent}
 
     return {"intent": "unknown"}
+
 
 async def safety_refusal_node(state: ReceptionistState) -> Dict[str, Any]:
     lang = state.language or "en"
     v_type = state.safety_violation_type
 
     if v_type == "emergency":
-        return {
-            "reply_text": MESSAGES["emergency_alert"][lang],
-            "reply_markup": None
+        return {"intent": "safety_refusal", "reply_text": MESSAGES["emergency_alert"][lang], "reply_markup": None}
+    if v_type == "injection":
+        return {"intent": "safety_refusal", "reply_text": "⚠️ Security Notice: System commands and prompt overrides are disallowed.", "reply_markup": None}
+
+    return {
+        "intent": "safety_refusal",
+        "reply_text": MESSAGES["medical_refusal"][lang],
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "📅 Book Appointment", "callback_data": "menu_book"}],
+                [{"text": "💬 Talk to Staff", "callback_data": "menu_staff"}]
+            ]
         }
-    elif v_type == "injection":
-        refusal = "⚠️ Security Notice: System commands and prompt overrides are disallowed."
-        return {"reply_text": refusal, "reply_markup": None}
-    else:
-        return {
-            "reply_text": MESSAGES["medical_refusal"][lang],
-            "reply_markup": {
-                "inline_keyboard": [
-                    [{"text": "📅 Book Appointment", "callback_data": "menu_book"}],
-                    [{"text": "💬 Talk to Staff", "callback_data": "menu_staff"}]
-                ]
-            }
-        }
+    }
+
 
 async def start_menu_node(state: ReceptionistState) -> Dict[str, Any]:
     lang = state.language or "en"
-    welcome_text = MESSAGES["welcome"][lang]
-    keyboard = get_main_menu_keyboard(lang)
+    welcome_text = format_welcome_message(lang, state.clinic_name or "City Care Clinic")
     return {
         "reply_text": welcome_text,
-        "reply_markup": keyboard
+        "reply_markup": get_main_menu_keyboard(lang),
+        **_clear_flow_fields(),
     }
+
 
 async def doctor_discovery_node(state: ReceptionistState) -> Dict[str, Any]:
     clinic_id = state.clinic_id or settings.DEFAULT_CLINIC_ID
+    lang = state.language or "en"
     try:
-        doctors = await backend.get_doctors(clinic_id)
+        doctors = await backend.get_doctors(clinic_id, specialty=state.specialty)
         if not doctors:
-            return {"reply_text": "No active doctors currently available at this clinic.", "reply_markup": None}
+            return {
+                "reply_text": "No active doctors matching that specialty right now.",
+                "reply_markup": {"inline_keyboard": [[{"text": "Show All Doctors", "callback_data": "spec_ALL"}], [{"text": "🔙 Back to Menu", "callback_data": "menu_start"}]]}
+            }
 
-        lang = state.language or "en"
         title = "👨‍⚕️ *Available Doctors & Consultation Fees:*\n"
         if lang == 'hi':
             title = "👨‍⚕️ *उपलब्ध डॉक्टर एवं परामर्श शुल्क:*\n"
         elif lang == 'hinglish':
             title = "👨‍⚕️ *Available Doctors aur Fees:*\n"
 
-        buttons = []
+        buttons: List[List[Dict[str, str]]] = [
+            [
+                {"text": "All", "callback_data": "spec_ALL"},
+                {"text": "Cardiology", "callback_data": "spec_Cardiology"},
+                {"text": "Dentistry", "callback_data": "spec_Dentistry"},
+            ]
+        ]
         for doc in doctors:
             title += f"\n• *{doc['name']}* ({doc['specialty']}) - ₹{doc['consultationFee']}"
-            buttons.append([{"text": f"Book with {doc['name']}", "callback_data": f"doc_{doc['id']}"}])
+            buttons.append([{"text": f"📅 Book {doc['name']}", "callback_data": f"doc_{doc['id']}"}])
 
         buttons.append([{"text": "🔙 Back to Menu", "callback_data": "menu_start"}])
+        return {"reply_text": title, "reply_markup": {"inline_keyboard": buttons}}
+    except Exception:
+        return {"reply_text": "Sorry, unable to load doctor profiles. Please try again.", "reply_markup": None}
 
-        return {
-            "reply_text": title,
-            "reply_markup": {"inline_keyboard": buttons}
-        }
-    except Exception as e:
-        return {
-            "reply_text": "Sorry, unable to load doctor profiles. Please try again.",
-            "reply_markup": None
-        }
 
 async def faq_node(state: ReceptionistState) -> Dict[str, Any]:
     clinic_id = state.clinic_id or settings.DEFAULT_CLINIC_ID
@@ -229,43 +398,44 @@ async def faq_node(state: ReceptionistState) -> Dict[str, Any]:
                 "escalation_reason": "NO_KNOWLEDGE_AVAILABLE"
             }
 
-        # 1. If general FAQ requested from menu without a specific question
         if not user_query or user_query in ['menu_faq', 'faq', 'info']:
             summary = "ℹ️ *Clinic Policies & FAQs:*\n"
             seen = set()
-            count = 0
             for item in items:
                 content = item.get('content', '').strip()
                 if content and content not in seen and not content.startswith("Q:") and not content.startswith("A:"):
                     seen.add(content)
                     title = item.get('question') or item.get('type')
                     summary += f"\n• *{title}*: {content}"
-                    count += 1
-                    if count >= 5:
+                    if len(seen) >= 5:
                         break
             return {
                 "reply_text": summary,
                 "reply_markup": {"inline_keyboard": [[{"text": "🔙 Back to Menu", "callback_data": "menu_start"}]]}
             }
 
-        # 2. Intelligent semantic/keyword scoring across all approved knowledge items
-        stopwords = {'the', 'a', 'an', 'is', 'are', 'was', 'were', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'do', 'does', 'how', 'what', 'can', 'i', 'you', 'my', 'your', 'kya', 'hai', 'hain', 'kaise', 'hoga', 'chahiye'}
-        import re
-        tokens = [w for w in re.findall(r'\b\w+\b', user_query) if w not in stopwords and len(w) > 1]
+        stopwords = {'the', 'a', 'an', 'is', 'are', 'was', 'were', 'in', 'on', 'at', 'to', 'for', 'of', 'and', 'or', 'do', 'does', 'how', 'what', 'can', 'i', 'you', 'my', 'your', 'kya', 'hai', 'hain', 'kaise', 'hoga', 'chahiye', 'में', 'की', 'का', 'के', 'है', 'हैं', 'क्या'}
+        tokens = [w for w in re.findall(r'[\w\u0900-\u097F]+', user_query) if w not in stopwords and len(w) > 1]
 
         intent_synonyms = {
             'pay': ['pay', 'paid', 'payment', 'upi', 'cash', 'card', 'online', 'mode'],
             'payment': ['pay', 'paid', 'payment', 'upi', 'cash', 'card', 'online', 'mode'],
-            'fee': ['fee', 'fees', 'cost', 'charge', 'charges', 'rate', 'rates', 'price', 'pricing'],
-            'fees': ['fee', 'fees', 'cost', 'charge', 'charges', 'rate', 'rates', 'price', 'pricing'],
+            'fee': ['fee', 'fees', 'cost', 'charge', 'charges', 'rate', 'rates', 'price', 'pricing', 'फीस', 'शुल्क'],
+            'fees': ['fee', 'fees', 'cost', 'charge', 'charges', 'rate', 'rates', 'price', 'pricing', 'फीस', 'शुल्क'],
+            'फीस': ['fee', 'fees', 'consultation'],
+            'शुल्क': ['fee', 'fees', 'consultation'],
             'timing': ['timing', 'timings', 'time', 'hours', 'open', 'close', 'schedule', 'working'],
             'timings': ['timing', 'timings', 'time', 'hours', 'open', 'close', 'schedule', 'working'],
             'time': ['timing', 'timings', 'time', 'hours', 'open', 'close', 'schedule', 'working'],
             'khulta': ['timing', 'timings', 'time', 'hours', 'open', 'close', 'schedule', 'working'],
+            'खुलता': ['timing', 'timings', 'open', 'hours'],
+            'समय': ['timing', 'timings', 'open', 'hours'],
             'insurance': ['insurance', 'cashless', 'tpa', 'claim', 'claims'],
             'parking': ['park', 'parking', 'vehicle', 'car', 'bike', 'scooter'],
+            'पार्किंग': ['parking'],
             'emergency': ['emergency', 'urgent', 'casualty', 'trauma'],
             'doctor': ['doctor', 'dr', 'specialist', 'physician', 'cardiologist'],
+            'डॉक्टर': ['doctor', 'fee', 'consultation'],
             'cancel': ['cancel', 'cancellation', 'refund'],
             'wheelchair': ['wheelchair', 'ramp', 'disabled', 'accessible', 'lift']
         }
@@ -283,7 +453,7 @@ async def faq_node(state: ReceptionistState) -> Dict[str, Any]:
             score = 0
             if ('pay' in tokens or 'payment' in tokens or 'kaise' in tokens) and any(w in c_text for w in ['paid', 'pay', 'payment', 'upi', 'card', 'cash']):
                 score += 15
-            if ('parking' in tokens or 'park' in tokens) and 'parking' in c_text:
+            if ('parking' in tokens or 'park' in tokens or 'पार्किंग' in tokens) and 'parking' in c_text:
                 score += 15
             if ('insurance' in tokens or 'cashless' in tokens) and 'insurance' in c_text:
                 score += 15
@@ -307,16 +477,19 @@ async def faq_node(state: ReceptionistState) -> Dict[str, Any]:
         scored.sort(key=lambda x: x[0], reverse=True)
 
         if scored and scored[0][0] >= 3:
-            top_item = scored[0][1]
-            content = top_item['content'].strip()
-            response_text = f"ℹ️ *Clinic Information:*\n\n{content}"
+            top_items = [s[1] for s in scored[:2]]
+            content = top_items[0]['content'].strip()
 
-            # Complement payment method with fee schedule if query mentions fees
-            if ('fee' in tokens or 'fees' in tokens) and any(w in content.lower() for w in ['upi', 'cash', 'card']):
-                for _, other in scored[1:]:
-                    if other.get('type') == 'FEE' and '₹' in other.get('content', ''):
-                        response_text += f"\n\n*Consultation Fees:*\n{other['content']}"
-                        break
+            localized = await format_faq_in_language(state.user_text, lang, top_items)
+            if localized:
+                response_text = f"ℹ️ {localized}"
+            else:
+                response_text = f"ℹ️ *Clinic Information:*\n\n{content}"
+                if ('fee' in tokens or 'fees' in tokens) and any(w in content.lower() for w in ['upi', 'cash', 'card']):
+                    for _, other in scored[1:]:
+                        if other.get('type') == 'FEE' and '₹' in other.get('content', ''):
+                            response_text += f"\n\n*Consultation Fees:*\n{other['content']}"
+                            break
 
             return {
                 "reply_text": response_text,
@@ -328,31 +501,6 @@ async def faq_node(state: ReceptionistState) -> Dict[str, Any]:
                 }
             }
 
-        # Fallback to standard category items if query words match broad type
-        for item in items:
-            c_text = (item.get("content") or "").lower()
-            if any(term in user_query for term in ['fee', 'cost', 'charge']) and item.get("type") == 'FEE':
-                return {
-                    "reply_text": f"ℹ️ *Clinic Information:*\n\n{item['content']}",
-                    "reply_markup": {
-                        "inline_keyboard": [
-                            [{"text": "📅 Book Appointment", "callback_data": "menu_book"}],
-                            [{"text": "🔙 Back to Menu", "callback_data": "menu_start"}]
-                        ]
-                    }
-                }
-            elif any(term in user_query for term in ['time', 'timing', 'open', 'close', 'hours']) and item.get("type") == 'TIMING':
-                return {
-                    "reply_text": f"ℹ️ *Clinic Information:*\n\n{item['content']}",
-                    "reply_markup": {
-                        "inline_keyboard": [
-                            [{"text": "📅 Book Appointment", "callback_data": "menu_book"}],
-                            [{"text": "🔙 Back to Menu", "callback_data": "menu_start"}]
-                        ]
-                    }
-                }
-
-        # Unknown query -> escalate to staff per rules
         return {
             "reply_text": MESSAGES["unknown_query_escalate"][lang],
             "escalate_to_staff": True,
@@ -365,6 +513,7 @@ async def faq_node(state: ReceptionistState) -> Dict[str, Any]:
             "escalation_reason": "FAQ_FETCH_ERROR"
         }
 
+
 async def booking_flow_node(state: ReceptionistState) -> Dict[str, Any]:
     clinic_id = state.clinic_id or settings.DEFAULT_CLINIC_ID
     lang = state.language or "en"
@@ -372,27 +521,40 @@ async def booking_flow_node(state: ReceptionistState) -> Dict[str, Any]:
     # Step 1: Doctor selection
     if not state.doctor_id:
         doctors = await backend.get_doctors(clinic_id)
-        buttons = [[{"text": f"Dr. {d['name']} ({d['specialty']}) - ₹{d['consultationFee']}", "callback_data": f"doc_{d['id']}"}] for d in doctors]
+        buttons = [[{"text": f"{d['name']} ({d['specialty']}) - ₹{d['consultationFee']}", "callback_data": f"doc_{d['id']}"}] for d in doctors]
         buttons.append([{"text": "❌ Cancel", "callback_data": "menu_cancel_flow"}])
-        prompt = "Please choose a doctor for your consultation:" if lang == 'en' else "Kripya doctor select karein:"
+        prompt = {
+            "en": "Please choose a doctor for your consultation:",
+            "hi": "कृपया परामर्श के लिए डॉक्टर चुनें:",
+            "hinglish": "Kripya consultation ke liye doctor select karein:",
+        }.get(lang, "Please choose a doctor for your consultation:")
         return {"reply_text": f"📅 *Book Appointment*\n\n{prompt}", "reply_markup": {"inline_keyboard": buttons}}
 
-    # Step 2: Date selection (Today, Tomorrow, Day After)
-    if not state.selected_date:
-        import datetime
-        today = datetime.date.today()
-        d_today = today.strftime("%Y-%m-%d")
-        d_tmrw = (today + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
-        d_next = (today + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
+    # Ensure doctor details populated in state
+    doc_name = state.doctor_name
+    doc_fee = state.consultation_fee
+    if not doc_name or doc_fee is None:
+        try:
+            doc = await backend.get_doctor(state.doctor_id)
+            doc_name = doc.get("name") or "Specialist"
+            doc_fee = doc.get("consultationFee") or 500
+        except Exception:
+            doc_name = doc_name or "Specialist"
+            doc_fee = doc_fee or 500
 
-        buttons = [
-            [{"text": f"Today ({d_today})", "callback_data": f"date_{d_today}"}],
-            [{"text": f"Tomorrow ({d_tmrw})", "callback_data": f"date_{d_tmrw}"}],
-            [{"text": f"Day After ({d_next})", "callback_data": f"date_{d_next}"}],
-            [{"text": "❌ Cancel", "callback_data": "menu_cancel_flow"}]
-        ]
-        prompt = "Select a visit date:" if lang == 'en' else "Apni visit ke liye date chunein:"
-        return {"reply_text": f"📅 *Select Date for Appointment*\n\n{prompt}", "reply_markup": {"inline_keyboard": buttons}}
+    # Step 2: Date selection
+    if not state.selected_date:
+        prompt = {
+            "en": f"*{doc_name}* (Fee: ₹{doc_fee})\nSelect a visit date:",
+            "hi": f"*{doc_name}* (शुल्क: ₹{doc_fee})\nअपनी विज़िट की तारीख चुनें:",
+            "hinglish": f"*{doc_name}* (Fee: ₹{doc_fee})\nApni visit ke liye date chunein:",
+        }.get(lang, f"*{doc_name}* (Fee: ₹{doc_fee})\nSelect a visit date:")
+        return {
+            "reply_text": f"📅 *Select Date for Appointment*\n\n{prompt}",
+            "reply_markup": {"inline_keyboard": _date_buttons(lang)},
+            "doctor_name": doc_name,
+            "consultation_fee": doc_fee,
+        }
 
     # Step 3: Slot selection
     if not state.selected_slot:
@@ -409,83 +571,87 @@ async def booking_flow_node(state: ReceptionistState) -> Dict[str, Any]:
                 }
             }
 
-        # Show first 8 slots as buttons
-        slot_buttons = []
-        row = []
-        for s in slots[:8]:
-            row.append({"text": s["formattedTime"], "callback_data": f"slot_{s['startsAt']}|{s['formattedTime']}"})
-            if len(row) == 2:
-                slot_buttons.append(row)
-                row = []
-        if row:
-            slot_buttons.append(row)
-        slot_buttons.append([{"text": "❌ Cancel", "callback_data": "menu_cancel_flow"}])
-
-        prompt = "Select your preferred time slot:" if lang == 'en' else "Apna preferred time slot chunein:"
+        prompt = {
+            "en": "Select your preferred time slot:",
+            "hi": "कृपया अपना पसंदीदा समय (स्लॉट) चुनें:",
+            "hinglish": "Apna preferred time slot chunein:",
+        }.get(lang, "Select your preferred time slot:")
         return {
             "reply_text": f"⏰ *Available Slots on {state.selected_date}*\n\n{prompt}",
-            "reply_markup": {"inline_keyboard": slot_buttons}
+            "reply_markup": {"inline_keyboard": _slot_buttons(slots)}
         }
 
-    # Step 4: Patient Name & Phone collection
-    # If not provided yet, ask for contact
-    if not state.patient_name or not state.patient_phone:
+    # Step 4: Patient Name & Phone collection (DPDP minimal data only)
+    patient_name = state.patient_name
+    patient_phone = state.patient_phone
+    if not patient_name or not patient_phone:
         text = (state.user_text or "").strip()
-        # Parse name and phone from text like "Ravi Kumar, 9876543210" or "Ravi 9876543210"
         phone_match = re.search(r'\b\d{10}\b', text)
         if phone_match:
-            phone = phone_match.group(0)
-            name = re.sub(r'\b\d{10}\b', '', text).replace(',', '').strip() or "Patient"
-            state.patient_name = name
-            state.patient_phone = phone
+            patient_phone = phone_match.group(0)
+            patient_name = re.sub(r'\b\d{10}\b', '', text).replace(',', '').strip() or "Patient"
         else:
-            prompt = (
-                "Please reply with your **Full Name** and **10-digit Mobile Number** to proceed:\n"
-                "(Example: `Ravi Kumar, 9876543210`)"
-            ) if lang == 'en' else (
-                "Kripya apna **Full Name** aur **10-digit Mobile Number** likh kar bhejein:\n"
-                "(Example: `Ravi Kumar, 9876543210`)"
-            )
+            prompt = {
+                "en": "Please reply with your **Full Name** and **10-digit Mobile Number** to proceed:\n(Example: `Ravi Kumar, 9876543210`)",
+                "hi": "कृपया आगे बढ़ने के लिए अपना **पूरा नाम** और **10 अंकों का मोबाइल नंबर** लिखें:\n(उदाहरण: `Ravi Kumar, 9876543210`)",
+                "hinglish": "Kripya apna **Full Name** aur **10-digit Mobile Number** likh kar bhejein:\n(Example: `Ravi Kumar, 9876543210`)",
+            }.get(lang, "Please reply with your **Full Name** and **10-digit Mobile Number**:\n(Example: `Ravi Kumar, 9876543210`)")
             return {"reply_text": prompt, "reply_markup": None}
 
-    # Step 5: Explicit confirmation summary (HUMAN INTERRUPT POINT)
+    # Step 5: Mandatory Explicit Confirmation Interrupt
     conf_id = str(uuid.uuid4())
-    state.confirmation_id = conf_id
-    summary = (
-        f"📋 *Please Confirm Your Appointment:*\n"
-        f"• Doctor: Dr. {state.doctor_name or 'Specialist'}\n"
-        f"• Date & Time: {state.selected_date} at {state.selected_slot_time}\n"
-        f"• Consultation Fee: ₹{state.consultation_fee or 500}\n"
-        f"• Patient: {state.patient_name} ({state.patient_phone})\n\n"
-        f"Do you confirm this booking?"
-    ) if lang == 'en' else (
-        f"📋 *Kripya apni appointment confirm karein:*\n"
-        f"• Doctor: Dr. {state.doctor_name or 'Specialist'}\n"
-        f"• Date aur Time: {state.selected_date}, {state.selected_slot_time}\n"
-        f"• Consultation Fee: ₹{state.consultation_fee or 500}\n"
-        f"• Patient: {state.patient_name} ({state.patient_phone})\n\n"
-        f"Kya aap booking confirm karte hain?"
-    )
+    display_doc = _format_doctor_name(doc_name)
+    summary = {
+        "en": (
+            f"📋 *Please Confirm Your Appointment:*\n"
+            f"• Doctor: {display_doc}\n"
+            f"• Date & Time: {state.selected_date} at {state.selected_slot_time}\n"
+            f"• Consultation Fee: ₹{doc_fee}\n"
+            f"• Patient: {patient_name} ({patient_phone})\n\n"
+            f"Do you confirm this booking?"
+        ),
+        "hi": (
+            f"📋 *कृपया अपनी अपॉइंटमेंट की पुष्टि करें:*\n"
+            f"• डॉक्टर: {display_doc}\n"
+            f"• तारीख व समय: {state.selected_date}, {state.selected_slot_time}\n"
+            f"• परामर्श शुल्क: ₹{doc_fee}\n"
+            f"• मरीज: {patient_name} ({patient_phone})\n\n"
+            f"क्या आप इस बुकिंग की पुष्टि करते हैं?"
+        ),
+        "hinglish": (
+            f"📋 *Kripya apni appointment confirm karein:*\n"
+            f"• Doctor: {display_doc}\n"
+            f"• Date aur Time: {state.selected_date}, {state.selected_slot_time}\n"
+            f"• Consultation Fee: ₹{doc_fee}\n"
+            f"• Patient: {patient_name} ({patient_phone})\n\n"
+            f"Kya aap booking confirm karte hain?"
+        ),
+    }.get(lang)
 
-    confirm_keyboard = {
-        "inline_keyboard": [
-            [{"text": "✅ Yes, Book It", "callback_data": "confirm_yes"}],
-            [{"text": "❌ No, Cancel", "callback_data": "confirm_no"}]
-        ]
-    }
     return {
         "reply_text": summary,
-        "reply_markup": confirm_keyboard,
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "✅ Yes, Book It", "callback_data": "confirm_yes"}],
+                [{"text": "❌ No, Cancel", "callback_data": "confirm_no"}]
+            ]
+        },
+        "patient_name": patient_name,
+        "patient_phone": patient_phone,
+        "doctor_name": doc_name,
+        "consultation_fee": doc_fee,
         "pending_action": "book",
-        "confirmation_id": conf_id
+        "confirmation_id": conf_id,
     }
+
 
 async def booking_execute_node(state: ReceptionistState) -> Dict[str, Any]:
     lang = state.language or "en"
     if not state.is_confirmed:
         return {
             "reply_text": "Booking cancelled. No appointment was scheduled." if lang == 'en' else "Booking cancel kar di gayi hai.",
-            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]}
+            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
+            **_clear_flow_fields(),
         }
 
     try:
@@ -497,62 +663,83 @@ async def booking_execute_node(state: ReceptionistState) -> Dict[str, Any]:
             starts_at=state.selected_slot or "",
             patient_name=state.patient_name or "Patient",
             patient_phone=state.patient_phone or "9876543210",
-            confirmation_id=conf_id
+            confirmation_id=conf_id,
+            idempotency_key=conf_id,
         )
 
         if resp.get("bookingCode"):
             code = resp["bookingCode"]
-            success_msg = (
-                f"✅ *Appointment Confirmed!*\n\n"
-                f"• Booking Code: `{code}`\n"
-                f"• Doctor: Dr. {resp.get('doctorName')}\n"
-                f"• Time: {state.selected_slot_time} on {state.selected_date}\n\n"
-                f"Please save this booking code and show it at the reception when you arrive."
-            ) if lang == 'en' else (
-                f"✅ *Appointment Confirm ho gayi!*\n\n"
-                f"• Booking Code: `{code}`\n"
-                f"• Doctor: Dr. {resp.get('doctorName')}\n"
-                f"• Time: {state.selected_slot_time}, {state.selected_date}\n\n"
-                f"Yeh code note kar lein aur clinic aane par reception par dikhayein."
-            )
+            display_doc = _format_doctor_name(resp.get("doctorName"))
+            success_msg = {
+                "en": (
+                    f"✅ *Appointment Confirmed!*\n\n"
+                    f"• Booking Code: `{code}`\n"
+                    f"• Doctor: {display_doc}\n"
+                    f"• Time: {state.selected_slot_time} on {state.selected_date}\n\n"
+                    f"Please save this booking code and show it at the reception when you arrive."
+                ),
+                "hi": (
+                    f"✅ *अपॉइंटमेंट सफलतापूर्वक बुक हो गई!*\n\n"
+                    f"• बुकिंग कोड: `{code}`\n"
+                    f"• डॉक्टर: {display_doc}\n"
+                    f"• समय: {state.selected_date}, {state.selected_slot_time}\n\n"
+                    f"कृपया यह कोड संभाल कर रखें और क्लिनिक पहुँचने पर रिसेप्शन पर दिखाएँ।"
+                ),
+                "hinglish": (
+                    f"✅ *Appointment Confirm ho gayi!*\n\n"
+                    f"• Booking Code: `{code}`\n"
+                    f"• Doctor: {display_doc}\n"
+                    f"• Time: {state.selected_slot_time}, {state.selected_date}\n\n"
+                    f"Yeh code note kar lein aur clinic aane par reception par dikhayein."
+                ),
+            }.get(lang)
             return {
                 "reply_text": success_msg,
                 "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
-                "booking_code": code
+                **_clear_flow_fields(),
+                "booking_code": code,
             }
-        else:
-            err = resp.get("error", {}).get("message", "Unable to complete booking.")
+
+        err_code = resp.get("error", {}).get("code", "")
+        err_msg = resp.get("error", {}).get("message", "Unable to complete booking.")
+        if err_code == "SLOT_ALREADY_BOOKED" and state.doctor_id and state.selected_date:
+            availability = await backend.get_availability(state.doctor_id, state.selected_date)
+            slots = availability.get("slots", [])
             return {
-                "reply_text": f"⚠️ Could not complete booking: {err}",
-                "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]}
+                "reply_text": "⚠️ That slot was just booked by another patient. Please pick another available slot:",
+                "reply_markup": {"inline_keyboard": _slot_buttons(slots)},
+                "selected_slot": None,
+                "selected_slot_time": None,
             }
-    except Exception as e:
+        return {
+            "reply_text": f"⚠️ Could not complete booking: {err_msg}",
+            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
+            **_clear_flow_fields(),
+        }
+    except Exception:
         return {
             "reply_text": "⚠️ Error connecting to clinic booking service. Please try again.",
-            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]}
+            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
         }
+
 
 async def appointment_support_node(state: ReceptionistState) -> Dict[str, Any]:
     lang = state.language or "en"
     text = (state.user_text or "").strip()
 
-    # Look for booking code in text (e.g. APT-ABCD)
     code_match = re.search(r'\b(APT-[A-Z0-9]{4})\b', text.upper())
     if not code_match and not state.booking_code:
-        prompt = (
-            "To view or manage your appointment, please enter your **6-character Booking Code** (e.g. `APT-1234`) "
-            "and your registered mobile number:\n(Example: `APT-ABCD 9876543210`)"
-        ) if lang == 'en' else (
-            "Apni appointment check ya change karne ke liye, apna **Booking Code** (jaise `APT-1234`) "
-            "aur phone number bhejein:\n(Example: `APT-ABCD 9876543210`)"
-        )
+        prompt = {
+            "en": "To view or manage your appointment, please enter your **6-character Booking Code** (e.g. `APT-1234`) and your registered mobile number:\n(Example: `APT-ABCD 9876543210`)",
+            "hi": "अपनी अपॉइंटमेंट देखने, रद्द करने या बदलने के लिए कृपया अपना **बुकिंग कोड** (उदा. `APT-1234`) और मोबाइल नंबर भेजें:\n(उदाहरण: `APT-ABCD 9876543210`)",
+            "hinglish": "Apni appointment check, cancel ya change karne ke liye, apna **Booking Code** (jaise `APT-1234`) aur phone number bhejein:\n(Example: `APT-ABCD 9876543210`)",
+        }.get(lang)
         return {"reply_text": prompt, "reply_markup": None}
 
     booking_code = code_match.group(1) if code_match else state.booking_code
     phone_match = re.search(r'\b\d{10}\b', text)
     phone = phone_match.group(0) if phone_match else None
 
-    # Verify against backend
     verify_resp = await backend.verify_appointment(state.telegram_user_id, booking_code or "", phone)
 
     if verify_resp.get("verified"):
@@ -560,34 +747,69 @@ async def appointment_support_node(state: ReceptionistState) -> Dict[str, Any]:
         details = (
             f"📋 *Your Appointment Details:*\n"
             f"• Code: `{appt['bookingCode']}`\n"
-            f"• Doctor: Dr. {appt['doctorName']} ({appt['specialty']})\n"
+            f"• Doctor: {_format_doctor_name(appt['doctorName'])} ({appt['specialty']})\n"
             f"• Status: *{appt['status']}*\n"
             f"• Time: {appt['startsAt']}\n"
         )
-        buttons = [
-            [{"text": "❌ Cancel Appointment", "callback_data": f"cancel_confirm_yes"}],
-            [{"text": "🔙 Main Menu", "callback_data": "menu_start"}]
-        ]
+        buttons = []
+        if appt.get("status") == "BOOKED":
+            buttons.append([{"text": "🔄 Reschedule Appointment", "callback_data": "resched_start"}])
+            buttons.append([{"text": "❌ Cancel Appointment", "callback_data": "cancel_prompt"}])
+        buttons.append([{"text": "🔙 Main Menu", "callback_data": "menu_start"}])
         return {
             "reply_text": details,
             "reply_markup": {"inline_keyboard": buttons},
             "appointment_id": appt["id"],
-            "booking_code": appt["bookingCode"]
+            "doctor_id": appt.get("doctorId"),
+            "doctor_name": appt.get("doctorName"),
+            "booking_code": appt["bookingCode"],
         }
-    elif verify_resp.get("locked"):
+
+    if verify_resp.get("locked"):
         return {
             "reply_text": "🔒 Too many failed verification attempts. Automated lookup is locked for security. Staff has been notified to assist you.",
             "reply_markup": None,
-            "escalate_to_staff": True
-        }
-    else:
-        rem = verify_resp.get("attemptsRemaining", 2)
-        return {
-            "reply_text": f"❌ Verification failed. No appointment matched that code and phone. (Attempts remaining: {rem})",
-            "reply_markup": None
+            "escalate_to_staff": True,
+            **_clear_flow_fields(),
         }
 
+    rem = verify_resp.get("attemptsRemaining", 2)
+    return {
+        "reply_text": f"❌ Verification failed. No appointment matched that code and phone. (Attempts remaining: {rem})",
+        "reply_markup": None,
+    }
+
+
+async def cancel_prompt_node(state: ReceptionistState) -> Dict[str, Any]:
+    lang = state.language or "en"
+    if not state.appointment_id:
+        return {"reply_text": "No appointment selected for cancellation.", "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]}}
+
+    msg = {
+        "en": f"⚠️ Are you sure you want to cancel appointment `{state.booking_code}` with {state.doctor_name or 'your doctor'}?",
+        "hi": f"⚠️ क्या आप सचमुच अपॉइंटमेंट `{state.booking_code}` ({state.doctor_name or 'डॉक्टर'}) को रद्द करना चाहते हैं?",
+        "hinglish": f"⚠️ Kya aap sach me appointment `{state.booking_code}` ({state.doctor_name or 'doctor'}) cancel karna chahte hain?",
+    }.get(lang)
+    return {
+        "reply_text": msg,
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "✅ Yes, Cancel It", "callback_data": "cancel_confirm_yes"}],
+                [{"text": "🔙 No, Keep It", "callback_data": "cancel_confirm_no"}]
+            ]
+        },
+        "pending_action": "cancel",
+    }
+
+
 async def execute_cancel_node(state: ReceptionistState) -> Dict[str, Any]:
+    if not state.is_confirmed:
+        return {
+            "reply_text": f"Appointment `{state.booking_code or ''}` remains active and was NOT cancelled.",
+            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
+            **_clear_flow_fields(),
+        }
+
     if not state.appointment_id:
         return {"reply_text": "No appointment selected for cancellation.", "reply_markup": None}
 
@@ -595,17 +817,276 @@ async def execute_cancel_node(state: ReceptionistState) -> Dict[str, Any]:
     resp = await backend.cancel_appointment(
         telegram_user_id=state.telegram_user_id,
         appointment_id=state.appointment_id,
-        confirmation_id=conf_id
+        confirmation_id=conf_id,
     )
 
     if resp.get("success"):
         return {
-            "reply_text": f"✅ Your appointment `{resp['bookingCode']}` has been successfully cancelled.",
+            "reply_text": f"✅ Your appointment `{resp['bookingCode']}` has been successfully cancelled. The time slot is now released.",
+            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
+            **_clear_flow_fields(),
+        }
+
+    err = resp.get("error", {}).get("message", "Could not cancel appointment.")
+    return {"reply_text": f"⚠️ Cancellation error: {err}", "reply_markup": None}
+
+
+async def reschedule_flow_node(state: ReceptionistState) -> Dict[str, Any]:
+    lang = state.language or "en"
+    if not state.appointment_id or not state.doctor_id:
+        return {
+            "reply_text": "Please verify your appointment first before rescheduling.",
+            "reply_markup": {"inline_keyboard": [[{"text": "📋 My Appointment", "callback_data": "menu_lookup"}], [{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]}
+        }
+
+    if not state.selected_date:
+        return {
+            "reply_text": f"🔄 *Reschedule Appointment `{state.booking_code}`*\n\nSelect a new date for {state.doctor_name or 'your doctor'}:",
+            "reply_markup": {"inline_keyboard": _date_buttons(lang)},
+            "pending_action": "reschedule",
+        }
+
+    if not state.selected_slot:
+        availability = await backend.get_availability(state.doctor_id, state.selected_date)
+        slots = availability.get("slots", [])
+        if not slots:
+            return {
+                "reply_text": f"⚠️ No open slots on {state.selected_date}. Please pick another date:",
+                "reply_markup": {"inline_keyboard": _date_buttons(lang)},
+                "selected_date": None,
+            }
+        return {
+            "reply_text": f"⏰ *Select New Slot on {state.selected_date}:*",
+            "reply_markup": {"inline_keyboard": _slot_buttons(slots)},
+            "pending_action": "reschedule",
+        }
+
+    conf_id = str(uuid.uuid4())
+    summary = (
+        f"🔄 *Confirm Reschedule:*\n"
+        f"• Original Code: `{state.booking_code}`\n"
+        f"• Doctor: {state.doctor_name or 'Specialist'}\n"
+        f"• New Time: {state.selected_slot_time} on {state.selected_date}\n\n"
+        f"Do you confirm moving your appointment to this new slot?"
+    )
+    return {
+        "reply_text": summary,
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "✅ Yes, Reschedule", "callback_data": "resched_confirm_yes"}],
+                [{"text": "❌ No, Keep Original", "callback_data": "resched_confirm_no"}]
+            ]
+        },
+        "confirmation_id": conf_id,
+        "pending_action": "reschedule",
+    }
+
+
+async def reschedule_execute_node(state: ReceptionistState) -> Dict[str, Any]:
+    if not state.is_confirmed:
+        return {
+            "reply_text": "Reschedule cancelled. Your original appointment remains unchanged.",
+            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
+            **_clear_flow_fields(),
+        }
+
+    if not state.appointment_id or not state.selected_slot:
+        return {"reply_text": "Missing appointment or new time slot.", "reply_markup": None}
+
+    conf_id = state.confirmation_id or str(uuid.uuid4())
+    resp = await backend.reschedule_appointment(
+        telegram_user_id=state.telegram_user_id,
+        appointment_id=state.appointment_id,
+        new_starts_at=state.selected_slot,
+        confirmation_id=conf_id,
+    )
+
+    if resp.get("success"):
+        new_code = resp.get("newBookingCode")
+        return {
+            "reply_text": (
+                f"✅ *Appointment Rescheduled!*\n\n"
+                f"• New Booking Code: `{new_code}`\n"
+                f"• Doctor: {resp.get('doctorName', state.doctor_name)}\n"
+                f"• New Time: {state.selected_slot_time} on {state.selected_date}"
+            ),
+            "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]},
+            **_clear_flow_fields(),
+            "booking_code": new_code,
+        }
+
+    err = resp.get("error", {}).get("message", "Could not reschedule appointment.")
+    return {"reply_text": f"⚠️ Reschedule failed: {err}", "reply_markup": None}
+
+
+async def manager_menu_node(state: ReceptionistState) -> Dict[str, Any]:
+    if state.user_role != "MANAGER":
+        return {
+            "reply_text": "🔒 Clinic Manager access required. Send `/link <INVITE_CODE>` first to link your account.",
             "reply_markup": {"inline_keyboard": [[{"text": "🔙 Main Menu", "callback_data": "menu_start"}]]}
         }
-    else:
-        err = resp.get("error", {}).get("message", "Could not cancel appointment.")
-        return {"reply_text": f"⚠️ Cancellation error: {err}", "reply_markup": None}
+
+    return {
+        "reply_text": (
+            f"🛠️ *Manager Console - {state.clinic_name}*\n\n"
+            "Manage clinic details, doctors, schedules, escalations, or upload a policy PDF/DOCX directly in chat:"
+        ),
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "🏥 Update Clinic Info", "callback_data": "mgr_clinic"}],
+                [{"text": "👨‍⚕️ Add New Doctor", "callback_data": "mgr_add_doc"}],
+                [{"text": "🗓 Add Schedule / Leave", "callback_data": "mgr_sched"}],
+                [{"text": "📬 Open Escalations", "callback_data": "mgr_escalations"}],
+                [{"text": "📄 Upload Policy PDF/DOCX", "callback_data": "mgr_upload_hint"}],
+                [{"text": "🔙 Main Menu", "callback_data": "menu_start"}],
+            ]
+        },
+        **_clear_flow_fields(),
+    }
+
+
+async def manager_action_node(state: ReceptionistState) -> Dict[str, Any]:
+    if state.user_role != "MANAGER":
+        return {"reply_text": "🔒 Manager access required. Please link via `/link <CODE>` first.", "reply_markup": None}
+
+    clinic_id = state.clinic_id or settings.DEFAULT_CLINIC_ID
+    cb = state.callback_data or ""
+    text = (state.user_text or "").strip()
+
+    # Handle callback buttons
+    if cb == "mgr_clinic":
+        return {
+            "reply_text": "🏥 Send updated clinic info as:\n`Name | Address | Phone`\n(Example: `City Care Clinic | 123 Health Ave, Jaipur | +91 98765 00000`)",
+            "pending_action": "mgr_clinic",
+        }
+    if cb == "mgr_add_doc":
+        return {
+            "reply_text": "👨‍⚕️ Send new doctor details as:\n`Dr. Name | Specialty | Fee`\n(Example: `Dr. Amit Jain | Orthopedics | 700`)",
+            "pending_action": "mgr_add_doc",
+        }
+    if cb == "mgr_sched":
+        doctors = await backend.get_doctors(clinic_id)
+        buttons = [[{"text": d["name"], "callback_data": f"mgr_sched_doc_{d['id']}"}] for d in doctors]
+        buttons.append([{"text": "🔙 Manager Console", "callback_data": "menu_manager_menu"}])
+        return {"reply_text": "🗓 Choose a doctor to add a schedule or leave date:", "reply_markup": {"inline_keyboard": buttons}}
+
+    if cb.startswith("mgr_sched_doc_"):
+        doc_id = cb.replace("mgr_sched_doc_", "")
+        return {
+            "reply_text": (
+                "Send either:\n"
+                "• **Leave Date**: `YYYY-MM-DD [Reason]` (e.g. `2026-12-20 Conference`)\n"
+                "• **Weekly Schedule**: `weekday HH:MM-HH:MM [slotMins]` (e.g. `1 09:00-13:00 30`, where 0=Sun..6=Sat)"
+            ),
+            "manager_target_doctor_id": doc_id,
+            "pending_action": "mgr_sched",
+        }
+
+    if cb == "mgr_escalations":
+        items = await backend.list_escalations(state.telegram_user_id, clinic_id, "OPEN")
+        if not items:
+            return {"reply_text": "✅ No open escalations in the queue!", "reply_markup": {"inline_keyboard": [[{"text": "🔙 Manager Console", "callback_data": "menu_manager_menu"}]]}}
+        msg = "📬 *Open Patient Escalations:*\n"
+        buttons = []
+        for esc in items[:5]:
+            msg += f"\n• *{esc['reason']}*: {esc['summary'][:80]}"
+            buttons.append([{"text": f"✅ Resolve ({esc['reason']})", "callback_data": f"esc_resolve_{esc['id']}"}])
+        buttons.append([{"text": "🔙 Manager Console", "callback_data": "menu_manager_menu"}])
+        return {"reply_text": msg, "reply_markup": {"inline_keyboard": buttons}}
+
+    if cb.startswith("esc_resolve_"):
+        esc_id = cb.replace("esc_resolve_", "")
+        await backend.resolve_escalation(state.telegram_user_id, esc_id)
+        return {
+            "reply_text": "✅ Escalation marked as `RESOLVED`.",
+            "reply_markup": {"inline_keyboard": [[{"text": "📬 View Escalations", "callback_data": "mgr_escalations"}], [{"text": "🔙 Manager Console", "callback_data": "menu_manager_menu"}]]}
+        }
+
+    if cb == "mgr_upload_hint":
+        return {"reply_text": "📄 Drag and drop or attach any clinic policy `.pdf` or `.docx` file directly into this chat to extract a draft."}
+
+    if cb.startswith("draft_clarify_"):
+        draft_id = state.pending_draft_id or cb.replace("draft_clarify_", "")
+        return {
+            "reply_text": "✏️ Reply with your clarification or missing details (e.g. `Dr. Verma consultation fee is 500` or `Timings: Mon-Sat 9 AM - 7 PM`):",
+            "pending_action": "clarify_draft",
+            "pending_draft_id": draft_id,
+        }
+
+    # Handle text input for guided manager actions
+    if state.pending_action == "clarify_draft" and state.pending_draft_id:
+        draft = await backend.get_draft(state.telegram_user_id, state.pending_draft_id)
+        updated_json = DocumentParser.apply_clarification(draft.get("extractedJson", {}), text)
+        saved = await backend.update_draft(
+            state.telegram_user_id,
+            state.pending_draft_id,
+            updated_json,
+            updated_json.get("issues", {})
+        )
+        draft_id = saved.get("id", state.pending_draft_id)
+        return {
+            "reply_text": (
+                f"📋 *Updated Draft Preview:*\n"
+                f"• Timings: {updated_json.get('timings')}\n"
+                f"• Rules: {len(updated_json.get('rules', []))} policies\n"
+                f"• FAQs: {len(updated_json.get('faqCandidates', []))} items\n\n"
+                "Approve and activate this updated draft?"
+            ),
+            "reply_markup": {
+                "inline_keyboard": [
+                    [{"text": "✅ Approve & Activate", "callback_data": f"draft_approve_{draft_id}"}],
+                    [{"text": "✏️ Clarify Again", "callback_data": f"draft_clarify_{draft_id}"}],
+                    [{"text": "❌ Reject Draft", "callback_data": f"draft_reject_{draft_id}"}],
+                ]
+            },
+            "pending_action": None,
+            "pending_draft_id": None,
+        }
+
+    if state.pending_action == "mgr_clinic":
+        parts = [p.strip() for p in text.split("|")]
+        if len(parts) < 3:
+            return {"reply_text": "⚠️ Please use the format `Name | Address | Phone`."}
+        updated = await backend.update_clinic_profile(
+            state.telegram_user_id, clinic_id, {"name": parts[0], "address": parts[1], "phone": parts[2]}
+        )
+        return {
+            "reply_text": f"✅ Clinic profile updated to *{updated.get('name', parts[0])}*.",
+            "clinic_name": updated.get("name", parts[0]),
+            "pending_action": None,
+        }
+
+    if state.pending_action == "mgr_add_doc":
+        parts = [p.strip() for p in text.split("|")]
+        if len(parts) < 3:
+            return {"reply_text": "⚠️ Please use the format `Dr. Name | Specialty | Fee`."}
+        fee = float(re.sub(r'[^\d.]', '', parts[2]) or "500")
+        doc = await backend.create_doctor(state.telegram_user_id, clinic_id, parts[0], parts[1], fee)
+        return {
+            "reply_text": f"✅ Added *{doc.get('name')}* ({doc.get('specialty')}) - ₹{doc.get('consultationFee')}.",
+            "pending_action": None,
+        }
+
+    if state.pending_action == "mgr_sched" and state.manager_target_doctor_id:
+        leave_match = re.match(r'^(\d{4}-\d{2}-\d{2})(?:\s+(.*))?$', text)
+        if leave_match:
+            await backend.add_leave(state.telegram_user_id, state.manager_target_doctor_id, leave_match.group(1), leave_match.group(2))
+            return {"reply_text": f"✅ Marked leave on `{leave_match.group(1)}`.", "pending_action": None, "manager_target_doctor_id": None}
+        sched_match = re.match(r'^([0-6])\s+(\d{2}:\d{2})-(\d{2}:\d{2})(?:\s+(\d+))?$', text)
+        if sched_match:
+            await backend.add_schedule(
+                state.telegram_user_id,
+                state.manager_target_doctor_id,
+                int(sched_match.group(1)),
+                sched_match.group(2),
+                sched_match.group(3),
+                int(sched_match.group(4) or "30"),
+            )
+            return {"reply_text": "✅ Added weekly schedule slot.", "pending_action": None, "manager_target_doctor_id": None}
+        return {"reply_text": "⚠️ Invalid format. Use `YYYY-MM-DD [Reason]` or `weekday HH:MM-HH:MM [slotMins]`."}
+
+    return {"reply_text": "Choose an option from `/manager`.", "pending_action": None}
+
 
 async def escalation_node(state: ReceptionistState) -> Dict[str, Any]:
     clinic_id = state.clinic_id or settings.DEFAULT_CLINIC_ID
@@ -614,26 +1095,44 @@ async def escalation_node(state: ReceptionistState) -> Dict[str, Any]:
     summary = f"Patient {state.patient_name or state.telegram_user_id} requested staff assistance: {state.user_text or ''}"
 
     try:
-        await backend.create_escalation(
+        esc_resp = await backend.create_escalation(
             clinic_id=clinic_id,
             reason=reason,
             summary=summary,
             telegram_user_id=state.telegram_user_id,
             patient_name=state.patient_name,
-            patient_phone=state.patient_phone
+            patient_phone=state.patient_phone,
         )
+        # Best-effort alert to linked clinic managers in Telegram
+        for mgr_tg_id in esc_resp.get("notifyTelegramIds", []) or []:
+            if str(mgr_tg_id) != str(state.telegram_user_id):
+                try:
+                    await tg_notifier.send_message(
+                        mgr_tg_id,
+                        f"🔔 *New Patient Escalation*\n• Reason: `{reason}`\n• Patient: {state.patient_name or 'Telegram User'}\n• Query: {state.user_text or 'Staff requested'}"
+                    )
+                except Exception:
+                    pass
     except Exception:
         pass
 
-    msg = (
-        "📞 *Staff Assistance Request Logged*\n\n"
-        "Our clinic reception team has been notified of your query and will assist you shortly.\n"
-        "You can also reach clinic reception directly at **+91 98765 43210** during OPD hours."
-    ) if lang == 'en' else (
-        "📞 *Staff Assistance Request Logged*\n\n"
-        "Aapki request clinic reception team ko forward kar di gayi hai.\n"
-        "Aap clinic hours me direct **+91 98765 43210** par bhi sampark kar sakte hain."
-    )
+    msg = {
+        "en": (
+            "📞 *Staff Assistance Request Logged*\n\n"
+            "Our clinic reception team has been notified of your query and will assist you shortly.\n"
+            "You can also reach clinic reception directly at **+91 98765 43210** during OPD hours."
+        ),
+        "hi": (
+            "📞 *स्टाफ सहायता अनुरोध दर्ज*\n\n"
+            "हमारी क्लिनिक रिसेप्शन टीम को आपका संदेश भेज दिया गया है। वे जल्द ही आपसे संपर्क करेंगे।\n"
+            "आप ओपीडी समय में **+91 98765 43210** पर भी कॉल कर सकते हैं।"
+        ),
+        "hinglish": (
+            "📞 *Staff Assistance Request Logged*\n\n"
+            "Aapki request clinic reception team ko forward kar di gayi hai.\n"
+            "Aap clinic hours me direct **+91 98765 43210** par bhi sampark kar sakte hain."
+        ),
+    }.get(lang)
 
     return {
         "reply_text": msg,

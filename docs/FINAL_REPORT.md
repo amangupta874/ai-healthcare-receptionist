@@ -48,7 +48,7 @@ flowchart LR
 
     subgraph Agentic Brain
         LangGraph[LangGraph State Workflow]
-        Gemini[Google Gemini 2.5 Flash]
+        Gemini[Google Gemini 3.8 Flash via LangChain]
         DocPipeline[PDF/DOCX Parser + Tesseract OCR]
     end
 
@@ -73,10 +73,10 @@ flowchart LR
 
 ### Technology Matrix
 - **Communication Channel**: Telegram Bot API 7.x (Zero telephony/SIP overhead).
-- **Agent Orchestrator**: Python 3.13, FastAPI, LangGraph 0.2+, LangChain 0.3+, Pydantic v2.
-- **LLM Engine**: Google Gemini 2.5 Flash (`gemini-2.5-flash`) for low-latency (<1.2s) multilingual comprehension and native JSON output.
+- **Agent Orchestrator**: Python 3.13, FastAPI, LangGraph 0.2+, LangChain 0.3+ (`langchain-google-genai`), Pydantic v2.
+- **LLM Engine**: Google Gemini 3.8 Flash (`gemini-3.8-flash`) for multilingual comprehension and structured Pydantic outputs, with graceful deterministic fallback.
 - **System of Record Backend**: Node.js v24 LTS, TypeScript 5.7, Express 4.21, Zod schema validation.
-- **Database Layer**: PostgreSQL 16 on Docker, Prisma ORM 5.22, transactional concurrency isolation.
+- **Database Layer**: PostgreSQL 16 on Docker (`postgres:16`), Prisma ORM 5.22, transactional concurrency isolation + partial unique index on active `BOOKED` slots.
 - **Document / OCR Pipeline**: PyPDF, python-docx, pdf2image, Poppler, Tesseract OCR 5.5 with `hin` and `eng` data.
 - **Tunneling**: ngrok secure public HTTPS tunnel.
 
@@ -92,12 +92,12 @@ flowchart LR
 
 ## 5. Experimental Results & Test Evidence
 - **Automated Test Suite**:
-  - **Backend API Tests (Jest)**: 24 / 24 tests passed (100% green).
-  - **Agent Workflow Tests (Pytest)**: 36 / 36 tests passed (100% green).
-  - **Total Automated Tests**: 60 passed across unit, integration, multilingual, safety, verification, and concurrency scenarios.
-- **Multilingual Accuracy**: 100% accuracy on 18 test prompts across English, Hindi (Devanagari), and Hinglish (Latin script).
+  - **Backend API Tests (Jest)**: **27 / 27** tests passed across 7 test suites (100% green).
+  - **Agent Workflow Tests (Pytest)**: **41 / 41** tests passed across 8 test files (100% green).
+  - **Total Automated Tests**: **68 passed** across unit, integration, multi-turn webhook booking, reschedule/cancel interrupts, manager console & draft clarify, multilingual intents, safety guardrails, rate limiting, PII log redaction, verification lockout, and partial-unique-index concurrency checks.
+- **Security Dependency Audit**: `npm audit --audit-level=high` (0 vulnerabilities) and `pip-audit` (0 vulnerabilities).
+- **Multilingual Accuracy**: Verified intent routing + language detection across all 18 tri-script prompts (English, Devanagari Hindi, Romanized Hinglish).
 - **Safety Boundary**: 0 instances of clinical prescriptions or diagnoses generated across the entire test corpus.
-- **Booking Speed**: End-to-end appointment discovery, slot selection, and booking completed in under 45 seconds of chat.
 
 ---
 

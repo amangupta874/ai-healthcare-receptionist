@@ -488,6 +488,73 @@ paths:
         '201':
           description: Draft created
 
+  /v1/doctors/{id}/leaves:
+    post:
+      summary: Block a leave date for a doctor (Manager only)
+      security:
+        - ServiceApiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-telegram-user-id
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - date
+              properties:
+                date:
+                  type: string
+                  example: "2026-12-20"
+                reason:
+                  type: string
+      responses:
+        '201':
+          description: Leave recorded
+
+  /v1/drafts/{id}:
+    patch:
+      summary: Clarify or update a pending draft before approval (Manager only)
+      security:
+        - ServiceApiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-telegram-user-id
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - extractedJson
+              properties:
+                extractedJson:
+                  type: object
+                issuesJson:
+                  type: object
+      responses:
+        '200':
+          description: Draft updated
+
   /v1/drafts/{id}/approve:
     post:
       summary: Explicitly approve a draft and activate its knowledge items
@@ -570,6 +637,26 @@ paths:
       responses:
         '201':
           description: Escalation created
+
+  /v1/escalations/{id}/resolve:
+    post:
+      summary: Mark an open escalation as RESOLVED (Manager/Staff only)
+      security:
+        - ServiceApiKeyAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-telegram-user-id
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Escalation resolved
 
 components:
   securitySchemes:

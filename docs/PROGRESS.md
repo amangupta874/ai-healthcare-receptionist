@@ -3,9 +3,9 @@
 ## Status Dashboard
 - **Current Gate**: ALL GATES (0 to 10 & FINAL) COMPLETED ✅
 - **Overall Health**: 🟢 Green / Operational
-- **Database Status**: PostgreSQL 16 container running on port 5432 (accepting connections)
+- **Database Status**: PostgreSQL 16 container running (`localhost:5433 -> db:5432`) with partial unique index verified
 - **Backend Service**: Express backend listening on `http://localhost:3000` (healthy)
-- **Agent Service**: FastAPI agent listening on `http://localhost:8000` (healthy)
+- **Agent Service**: FastAPI agent listening on `http://localhost:8000` (healthy, `gemini-3.8-flash` via LangChain)
 - **Public Tunnel**: ngrok tunnel `https://purplish-rearview-fleshy.ngrok-free.dev` connected to port 8000
 - **Telegram Webhook**: Verified registered and receiving updates for `@newton_receptionist_bot`
 
@@ -20,7 +20,7 @@
 | **GATE 2** | Tech stack, architecture, design | ✅ Completed | `backend/openapi.yaml`, `docs/ARCHITECTURE.md`, `docs/CONVERSATION_DESIGN.md`, `docs/TOOLS.md`. |
 | **GATE 3** | Rules and tasks | ✅ Completed | `rules.md` synchronized, `tasks.md` traceability table populated. |
 | **GATE 4** | Development | ✅ Completed | Backend Node.js/Express/Prisma APIs, FastAPI agent, LangGraph workflow, OCR/document pipeline. |
-| **GATE 5** | Testing | ✅ Completed | 60 automated tests passing (24 Backend Jest, 36 Agent Pytest). |
+| **GATE 5** | Testing | ✅ Completed | 68 automated tests passing (27 Backend Jest, 41 Agent Pytest). |
 | **GATE 6** | Security review | ✅ Completed | `docs/SECURITY_REPORT.md` (all 21 items verified, 0 high/critical vulnerabilities). |
 | **GATE 7** | Code review | ✅ Completed | `docs/CODE_REVIEW.md` (adherence to rules.md, clean refactoring). |
 | **GATE 8** | Staging deployment | ✅ Completed | `backend/Dockerfile`, `agent/Dockerfile`, `docker-compose.staging.yml`. |
@@ -35,11 +35,11 @@
   - `tests/health.test.ts`: 1 test passed
   - `tests/auth.test.ts`: 4 tests passed
   - `tests/clinic.test.ts`: 4 tests passed
-  - `tests/doctors.test.ts`: 3 tests passed
-  - `tests/appointments.test.ts`: 7 tests passed
-  - `tests/drafts.test.ts`: 3 tests passed
-  - `tests/escalations.test.ts`: 2 tests passed
-  - **Total**: 24 passed out of 24.
+  - `tests/doctors.test.ts`: 4 tests passed (includes leave blocking test)
+  - `tests/appointments.test.ts`: 8 tests passed (includes re-booking cancelled slot + idempotency key)
+  - `tests/drafts.test.ts`: 4 tests passed (includes manager draft clarify PATCH)
+  - `tests/escalations.test.ts`: 2 tests passed (includes manager resolve)
+  - **Total**: 27 passed out of 27.
 - **Agent Tests (Pytest & Asyncio)**:
   - `tests/test_webhook.py`: 3 tests passed
   - `tests/test_language.py`: 3 tests passed
@@ -47,9 +47,10 @@
   - `tests/test_document.py`: 4 tests passed
   - `tests/test_patient_flow.py`: 3 tests passed
   - `tests/test_booking.py`: 2 tests passed
-  - `tests/test_multilingual_intents.py`: 18 tests passed
-  - **Total**: 36 passed out of 36.
-- **Grand Total**: 60 automated tests passing with zero failures.
+  - `tests/test_multilingual_intents.py`: 18 tests passed (asserts language, intent routing, and response)
+  - `tests/test_reschedule_and_manager.py`: 5 tests passed (multi-turn webhook state, reschedule, cancel confirmation interrupt, manager console/clarify, rate limiter & log redaction)
+  - **Total**: 41 passed out of 41.
+- **Grand Total**: 68 automated tests passing with zero failures (`npm audit`: 0 vulnerabilities; `pip-audit`: 0 vulnerabilities).
 
 ---
 

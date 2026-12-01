@@ -1,6 +1,12 @@
 import { prisma } from '../lib/prisma';
-import { NotFoundError } from '../lib/errors';
+import { ForbiddenError, NotFoundError } from '../lib/errors';
 import { AuditService } from './auditService';
+
+function assertSameClinic(entityClinicId: string, actorClinicId?: string | null) {
+  if (actorClinicId && entityClinicId !== actorClinicId) {
+    throw new ForbiddenError('Access denied: You cannot access or modify records of another clinic', 'CROSS_CLINIC_DENIED');
+  }
+}
 
 export class DoctorService {
   static async listDoctors(clinicId: string, specialty?: string) {
@@ -80,12 +86,14 @@ export class DoctorService {
     id: string,
     updates: { name?: string; specialty?: string; consultationFee?: number; isActive?: boolean },
     actorId: string,
-    requestId?: string
+    requestId?: string,
+    actorClinicId?: string | null
   ) {
     const existing = await prisma.doctor.findUnique({ where: { id } });
     if (!existing) {
       throw new NotFoundError(`Doctor not found with ID ${id}`, 'DOCTOR_NOT_FOUND');
     }
+    assertSameClinic(existing.clinicId, actorClinicId);
 
     const doctor = await prisma.doctor.update({
       where: { id },
@@ -111,12 +119,14 @@ export class DoctorService {
     doctorId: string,
     scheduleData: { weekday: number; startTime: string; endTime: string; slotMinutes?: number },
     actorId: string,
-    requestId?: string
+    requestId?: string,
+    actorClinicId?: string | null
   ) {
     const doctor = await prisma.doctor.findUnique({ where: { id: doctorId } });
     if (!doctor) {
       throw new NotFoundError(`Doctor not found with ID ${doctorId}`, 'DOCTOR_NOT_FOUND');
     }
+    assertSameClinic(doctor.clinicId, actorClinicId);
 
     const schedule = await prisma.schedule.create({
       data: {
@@ -140,6 +150,42 @@ export class DoctorService {
     });
 
     return schedule;
+  }
+
+  static async addLeave(
+    doctorId: string,
+    leaveData: { date: string; reason?: string },
+    actorId: string,
+    requestId?: string,
+    actorClinicId?: string | null
+  ) {
+    const doctor = await prisma.doctor.findUnique({ where: { id: doctorId } });
+    if (!doctor) {
+      throw new NotFoundError(`Doctor not found with ID ${doctorId}`, 'DOCTOR_NOT_FOUND');
+    }
+    assertSameClinic(doctor.clinicId, actorClinicId);
+
+    const leaveDate = new Date(`${leaveData.date}T00:00:00.000Z`);
+    const leave = await prisma.doctorLeave.create({
+      data: {
+        doctorId,
+        date: leaveDate,
+        reason: leaveData.reason || 'Doctor unavailable'
+      }
+    });
+
+    await AuditService.log({
+      clinicId: doctor.clinicId,
+      actorType: 'MANAGER',
+      actorId,
+      action: 'CREATE_DOCTOR_LEAVE',
+      entity: 'DoctorLeave',
+      entityId: leave.id,
+      afterJson: leave,
+      requestId
+    });
+
+    return leave;
   }
 
   static async getDoctorSchedules(doctorId: string) {

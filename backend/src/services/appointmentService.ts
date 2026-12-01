@@ -1,9 +1,8 @@
 import { prisma } from '../lib/prisma';
-import { AppointmentStatus, Role } from '@prisma/client';
+import { AppointmentStatus, Prisma, Role } from '@prisma/client';
 import { AppError, ConflictError, NotFoundError } from '../lib/errors';
 import { AuditService } from './auditService';
 import { EscalationService } from './escalationService';
-import crypto from 'crypto';
 
 export interface ConfirmationPayload {
   confirmed: boolean;
@@ -32,6 +31,33 @@ function generateBookingCode(): string {
   return result;
 }
 
+function getIstWeekday(dateUtc: Date): number {
+  const istTime = new Date(dateUtc.getTime() + 5.5 * 60 * 60 * 1000);
+  return istTime.getUTCDay();
+}
+
+async function resolveSlotDurationMinutes(
+  tx: Prisma.TransactionClient,
+  doctorId: string,
+  startsAt: Date
+): Promise<number> {
+  const weekday = getIstWeekday(startsAt);
+  const schedule = await tx.schedule.findFirst({
+    where: { doctorId, weekday },
+    select: { slotMinutes: true }
+  });
+  return schedule?.slotMinutes || 30;
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      (err as { code?: string }).code === 'P2002'
+  );
+}
+
 export class AppointmentService {
   static async bookAppointment(dto: BookAppointmentDTO, actorId: string, requestId?: string) {
     // 1. Mandatory explicit confirmation enforcement
@@ -53,115 +79,154 @@ export class AppointmentService {
       throw new AppError('Cannot book an appointment in the past.', 400, 'PAST_SLOT_NOT_ALLOWED');
     }
 
-    // Default slot duration: 30 minutes
-    const endsAtDate = new Date(startsAtDate.getTime() + 30 * 60 * 1000);
-
-    return await prisma.$transaction(async (tx) => {
-      // 3. Check for existing active booking at this slot for this doctor
-      const existing = await tx.appointment.findFirst({
-        where: {
-          doctorId: dto.doctorId,
-          startsAt: startsAtDate,
-          status: AppointmentStatus.BOOKED
+    // 3. Return existing booking cleanly if idempotencyKey already processed
+    if (dto.idempotencyKey) {
+      const existingByKey = await prisma.appointment.findUnique({
+        where: { idempotencyKey: dto.idempotencyKey },
+        include: {
+          doctor: { select: { name: true, specialty: true, consultationFee: true } }
         }
       });
+      if (existingByKey) {
+        return {
+          appointmentId: existingByKey.id,
+          bookingCode: existingByKey.bookingCode,
+          doctorName: existingByKey.doctor.name,
+          specialty: existingByKey.doctor.specialty,
+          consultationFee: existingByKey.doctor.consultationFee,
+          startsAt: existingByKey.startsAt.toISOString(),
+          endsAt: existingByKey.endsAt.toISOString(),
+          status: existingByKey.status
+        };
+      }
+    }
 
-      if (existing) {
+    try {
+      return await prisma.$transaction(async (tx) => {
+        // Verify active doctor exists in this clinic
+        const doctor = await tx.doctor.findUnique({ where: { id: dto.doctorId } });
+        if (!doctor || !doctor.isActive || doctor.clinicId !== dto.clinicId) {
+          throw new NotFoundError('Active doctor not found in this clinic.', 'DOCTOR_NOT_FOUND');
+        }
+
+        const slotMinutes = await resolveSlotDurationMinutes(tx, dto.doctorId, startsAtDate);
+        const endsAtDate = new Date(startsAtDate.getTime() + slotMinutes * 60 * 1000);
+
+        // 4. Check for existing active booking at this slot for this doctor
+        const existing = await tx.appointment.findFirst({
+          where: {
+            doctorId: dto.doctorId,
+            startsAt: startsAtDate,
+            status: AppointmentStatus.BOOKED
+          }
+        });
+
+        if (existing) {
+          throw new ConflictError(
+            'This appointment slot has already been booked by another patient.',
+            'SLOT_ALREADY_BOOKED'
+          );
+        }
+
+        // 5. Resolve or create patient user
+        let patient = await tx.user.findFirst({
+          where: {
+            OR: [
+              { telegramId: actorId },
+              { phone: dto.patientPhone }
+            ]
+          }
+        });
+
+        if (!patient) {
+          patient = await tx.user.create({
+            data: {
+              telegramId: actorId,
+              name: dto.patientName,
+              phone: dto.patientPhone,
+              role: Role.PATIENT,
+              clinicId: dto.clinicId
+            }
+          });
+        } else {
+          // Update contact without downgrading MANAGER/STAFF roles or breaking clinicId
+          patient = await tx.user.update({
+            where: { id: patient.id },
+            data: {
+              name: dto.patientName || patient.name,
+              phone: dto.patientPhone || patient.phone,
+              clinicId: patient.clinicId || dto.clinicId
+            }
+          });
+        }
+
+        // 6. Generate unique booking code
+        let bookingCode = generateBookingCode();
+        let codeExists = await tx.appointment.findUnique({ where: { bookingCode } });
+        while (codeExists) {
+          bookingCode = generateBookingCode();
+          codeExists = await tx.appointment.findUnique({ where: { bookingCode } });
+        }
+
+        // 7. Create appointment
+        const appointment = await tx.appointment.create({
+          data: {
+            clinicId: dto.clinicId,
+            doctorId: dto.doctorId,
+            patientId: patient.id,
+            patientName: dto.patientName,
+            patientPhone: dto.patientPhone,
+            startsAt: startsAtDate,
+            endsAt: endsAtDate,
+            status: AppointmentStatus.BOOKED,
+            bookingCode,
+            idempotencyKey: dto.idempotencyKey || null
+          },
+          include: {
+            doctor: { select: { name: true, specialty: true, consultationFee: true } }
+          }
+        });
+
+        // 8. Write audit log
+        await AuditService.log(
+          {
+            clinicId: dto.clinicId,
+            actorType: 'PATIENT',
+            actorId,
+            action: 'BOOK_APPOINTMENT',
+            entity: 'Appointment',
+            entityId: appointment.id,
+            afterJson: {
+              bookingCode: appointment.bookingCode,
+              doctorId: appointment.doctorId,
+              startsAt: appointment.startsAt,
+              confirmationId: dto.confirmation.confirmationId
+            },
+            requestId
+          },
+          tx
+        );
+
+        return {
+          appointmentId: appointment.id,
+          bookingCode: appointment.bookingCode,
+          doctorName: appointment.doctor.name,
+          specialty: appointment.doctor.specialty,
+          consultationFee: appointment.doctor.consultationFee,
+          startsAt: appointment.startsAt.toISOString(),
+          endsAt: appointment.endsAt.toISOString(),
+          status: appointment.status
+        };
+      });
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
         throw new ConflictError(
           'This appointment slot has already been booked by another patient.',
           'SLOT_ALREADY_BOOKED'
         );
       }
-
-      // 4. Resolve or create patient user
-      let patient = await tx.user.findFirst({
-        where: {
-          OR: [
-            { telegramId: actorId },
-            { phone: dto.patientPhone }
-          ]
-        }
-      });
-
-      if (!patient) {
-        patient = await tx.user.create({
-          data: {
-            telegramId: actorId,
-            name: dto.patientName,
-            phone: dto.patientPhone,
-            role: Role.PATIENT,
-            clinicId: dto.clinicId
-          }
-        });
-      } else {
-        // Update contact if provided
-        patient = await tx.user.update({
-          where: { id: patient.id },
-          data: {
-            name: dto.patientName || patient.name,
-            phone: dto.patientPhone || patient.phone,
-            clinicId: dto.clinicId
-          }
-        });
-      }
-
-      // 5. Generate unique booking code
-      let bookingCode = generateBookingCode();
-      let codeExists = await tx.appointment.findUnique({ where: { bookingCode } });
-      while (codeExists) {
-        bookingCode = generateBookingCode();
-        codeExists = await tx.appointment.findUnique({ where: { bookingCode } });
-      }
-
-      // 6. Create appointment
-      const appointment = await tx.appointment.create({
-        data: {
-          clinicId: dto.clinicId,
-          doctorId: dto.doctorId,
-          patientId: patient.id,
-          patientName: dto.patientName,
-          patientPhone: dto.patientPhone,
-          startsAt: startsAtDate,
-          endsAt: endsAtDate,
-          status: AppointmentStatus.BOOKED,
-          bookingCode
-        },
-        include: {
-          doctor: { select: { name: true, specialty: true, consultationFee: true } }
-        }
-      });
-
-      // 7. Write audit log
-      await AuditService.log(
-        {
-          clinicId: dto.clinicId,
-          actorType: 'PATIENT',
-          actorId,
-          action: 'BOOK_APPOINTMENT',
-          entity: 'Appointment',
-          entityId: appointment.id,
-          afterJson: {
-            bookingCode: appointment.bookingCode,
-            doctorId: appointment.doctorId,
-            startsAt: appointment.startsAt,
-            confirmationId: dto.confirmation.confirmationId
-          },
-          requestId
-        },
-        tx
-      );
-
-      return {
-        appointmentId: appointment.id,
-        bookingCode: appointment.bookingCode,
-        doctorName: appointment.doctor.name,
-        specialty: appointment.doctor.specialty,
-        consultationFee: appointment.doctor.consultationFee,
-        startsAt: appointment.startsAt.toISOString(),
-        endsAt: appointment.endsAt.toISOString(),
-        status: appointment.status
-      };
-    });
+      throw err;
+    }
   }
 
   static async verifyPatient(
@@ -296,6 +361,10 @@ export class AppointmentService {
         throw new AppError('This appointment has already been cancelled.', 400, 'ALREADY_CANCELLED');
       }
 
+      if (existing.status !== AppointmentStatus.BOOKED) {
+        throw new AppError(`Cannot cancel appointment in status ${existing.status}.`, 400, 'INVALID_STATUS');
+      }
+
       const updated = await tx.appointment.update({
         where: { id: appointmentId },
         data: { status: AppointmentStatus.CANCELLED }
@@ -344,80 +413,103 @@ export class AppointmentService {
     if (isNaN(newStartsAt.getTime()) || newStartsAt.getTime() < Date.now()) {
       throw new AppError('Invalid or past slot for rescheduling.', 400, 'INVALID_SLOT');
     }
-    const newEndsAt = new Date(newStartsAt.getTime() + 30 * 60 * 1000);
 
-    return await prisma.$transaction(async (tx) => {
-      const existing = await tx.appointment.findUnique({
-        where: { id: appointmentId }
-      });
+    try {
+      return await prisma.$transaction(async (tx) => {
+        const existing = await tx.appointment.findUnique({
+          where: { id: appointmentId },
+          include: {
+            doctor: { select: { name: true, specialty: true, consultationFee: true } }
+          }
+        });
 
-      if (!existing) {
-        throw new NotFoundError(`Appointment not found with ID ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
-      }
-
-      // Check if new slot is taken
-      const slotConflict = await tx.appointment.findFirst({
-        where: {
-          doctorId: existing.doctorId,
-          startsAt: newStartsAt,
-          status: AppointmentStatus.BOOKED
+        if (!existing) {
+          throw new NotFoundError(`Appointment not found with ID ${appointmentId}`, 'APPOINTMENT_NOT_FOUND');
         }
-      });
 
-      if (slotConflict) {
+        if (existing.status !== AppointmentStatus.BOOKED) {
+          throw new AppError(`Only active booked appointments can be rescheduled (current: ${existing.status}).`, 400, 'INVALID_STATUS');
+        }
+
+        const slotMinutes = await resolveSlotDurationMinutes(tx, existing.doctorId, newStartsAt);
+        const newEndsAt = new Date(newStartsAt.getTime() + slotMinutes * 60 * 1000);
+
+        // Check if new slot is taken
+        const slotConflict = await tx.appointment.findFirst({
+          where: {
+            doctorId: existing.doctorId,
+            startsAt: newStartsAt,
+            status: AppointmentStatus.BOOKED
+          }
+        });
+
+        if (slotConflict) {
+          throw new ConflictError('The requested new appointment slot is already booked.', 'SLOT_UNAVAILABLE');
+        }
+
+        // Mark old appointment rescheduled
+        await tx.appointment.update({
+          where: { id: appointmentId },
+          data: { status: AppointmentStatus.RESCHEDULED }
+        });
+
+        // Create new appointment with new slot
+        let newBookingCode = generateBookingCode();
+        let codeExists = await tx.appointment.findUnique({ where: { bookingCode: newBookingCode } });
+        while (codeExists) {
+          newBookingCode = generateBookingCode();
+          codeExists = await tx.appointment.findUnique({ where: { bookingCode: newBookingCode } });
+        }
+
+        const newAppointment = await tx.appointment.create({
+          data: {
+            clinicId: existing.clinicId,
+            doctorId: existing.doctorId,
+            patientId: existing.patientId,
+            patientName: existing.patientName,
+            patientPhone: existing.patientPhone,
+            startsAt: newStartsAt,
+            endsAt: newEndsAt,
+            status: AppointmentStatus.BOOKED,
+            bookingCode: newBookingCode
+          }
+        });
+
+        await AuditService.log(
+          {
+            clinicId: existing.clinicId,
+            actorType: 'PATIENT',
+            actorId,
+            action: 'RESCHEDULE_APPOINTMENT',
+            entity: 'Appointment',
+            entityId: newAppointment.id,
+            beforeJson: { oldAppointmentId: existing.id, oldStartsAt: existing.startsAt },
+            afterJson: {
+              newAppointmentId: newAppointment.id,
+              newStartsAt: newAppointment.startsAt,
+              newBookingCode: newAppointment.bookingCode
+            },
+            requestId
+          },
+          tx
+        );
+
+        return {
+          success: true,
+          oldAppointmentId: existing.id,
+          newAppointmentId: newAppointment.id,
+          newBookingCode: newAppointment.bookingCode,
+          doctorName: existing.doctor.name,
+          startsAt: newAppointment.startsAt.toISOString(),
+          status: newAppointment.status
+        };
+      });
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
         throw new ConflictError('The requested new appointment slot is already booked.', 'SLOT_UNAVAILABLE');
       }
-
-      // Mark old appointment rescheduled
-      await tx.appointment.update({
-        where: { id: appointmentId },
-        data: { status: AppointmentStatus.RESCHEDULED }
-      });
-
-      // Create new appointment with new slot
-      const newBookingCode = generateBookingCode();
-      const newAppointment = await tx.appointment.create({
-        data: {
-          clinicId: existing.clinicId,
-          doctorId: existing.doctorId,
-          patientId: existing.patientId,
-          patientName: existing.patientName,
-          patientPhone: existing.patientPhone,
-          startsAt: newStartsAt,
-          endsAt: newEndsAt,
-          status: AppointmentStatus.BOOKED,
-          bookingCode: newBookingCode
-        }
-      });
-
-      await AuditService.log(
-        {
-          clinicId: existing.clinicId,
-          actorType: 'PATIENT',
-          actorId,
-          action: 'RESCHEDULE_APPOINTMENT',
-          entity: 'Appointment',
-          entityId: newAppointment.id,
-          beforeJson: { oldAppointmentId: existing.id, oldStartsAt: existing.startsAt },
-          afterJson: {
-            newAppointmentId: newAppointment.id,
-            newStartsAt: newAppointment.startsAt,
-            newBookingCode: newAppointment.bookingCode
-          },
-          requestId
-        },
-        tx
-      );
-
-      return {
-        success: true,
-        oldAppointmentId: existing.id,
-        newAppointmentId: newAppointment.id,
-        newBookingCode: newAppointment.bookingCode,
-        startsAt: newAppointment.startsAt.toISOString(),
-        status: newAppointment.status
-      };
-    });
+      throw err;
+    }
   }
 }
 

@@ -143,25 +143,27 @@ model DoctorLeave {
 }
 
 model Appointment {
-  id           String            @id @default(uuid())
-  clinicId     String
-  doctorId     String
-  patientId    String
-  patientName  String
-  patientPhone String
-  startsAt     DateTime
-  endsAt       DateTime
-  status       AppointmentStatus @default(BOOKED)
-  bookingCode  String            @unique
-  createdAt    DateTime          @default(now())
-  updatedAt    DateTime          @updatedAt
+  id             String            @id @default(uuid())
+  clinicId       String
+  doctorId       String
+  patientId      String
+  patientName    String
+  patientPhone   String
+  startsAt       DateTime
+  endsAt         DateTime
+  status         AppointmentStatus @default(BOOKED)
+  bookingCode    String            @unique
+  idempotencyKey String?           @unique
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
 
-  clinic       Clinic            @relation(fields: [clinicId], references: [id])
-  doctor       Doctor            @relation(fields: [doctorId], references: [id])
-  patient      User              @relation(fields: [patientId], references: [id])
+  clinic         Clinic            @relation(fields: [clinicId], references: [id])
+  doctor         Doctor            @relation(fields: [doctorId], references: [id])
+  patient        User              @relation(fields: [patientId], references: [id])
 
-  // Prevent double booking at the same start time for the same doctor when status is BOOKED
-  @@unique([doctorId, startsAt], name: "doctor_slot_active_booking")
+  // Note: Active slot double-booking prevention is enforced via PostgreSQL partial unique index:
+  // CREATE UNIQUE INDEX appointments_doctor_slot_booked_idx ON appointments ("doctorId", "startsAt") WHERE status = 'BOOKED';
+  @@index([doctorId, startsAt])
   @@map("appointments")
 }
 

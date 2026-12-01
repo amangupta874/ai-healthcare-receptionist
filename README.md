@@ -22,7 +22,7 @@ flowchart LR
     User([Telegram User]) -->|Message / Document| TG[Telegram Bot API]
     TG -->|Webhook with Secret Token| Agent[FastAPI Agent\nPort 8000]
     Agent --> LG[LangGraph Orchestrator]
-    LG --> Gemini[Google Gemini 2.5 Flash]
+    LG --> Gemini[Google Gemini 3.8 Flash via LangChain]
     LG -->|Authorized Tools + Service Key| Express[Express Backend\nPort 3000]
     Express --> AuthCheck{Role & Clinic Boundary}
     AuthCheck --> Prisma[Prisma ORM]
@@ -85,18 +85,18 @@ python agent/scripts/set_webhook.py
 
 ## 🧪 Running Automated Tests
 
-### Backend Tests (Jest & Supertest - 24 Tests)
+### Backend Tests (Jest & Supertest - 27 Tests)
 ```bash
 cd backend
 npm test
 ```
-*Covers: Health, auth, identity resolve, manager invite linking, clinic CRUD, cross-clinic isolation (403), doctor discovery, slot availability computation, booking transaction, double-booking prevention (409), patient verification & attempt limiting, cancellation, rescheduling, document draft approval, and escalations.*
+*Covers: Health, auth, identity resolve, manager invite linking, clinic CRUD, cross-clinic isolation (403), doctor discovery, leave dates, slot availability computation, booking transaction, double-booking prevention (409), partial unique index re-booking after cancellation, idempotency keys, patient verification & attempt limiting, cancellation, rescheduling, document draft clarification/approval, and escalations.*
 
-### Agent Tests (Pytest & Asyncio - 36 Tests)
+### Agent Tests (Pytest & Asyncio - 41 Tests)
 ```bash
 PYTHONPATH=agent agent/venv/bin/pytest agent/tests -v
 ```
-*Covers: Webhook secret token validation, language detection (HI / EN / Hinglish), medical advice refusal, emergency detection (112/108 alert), prompt injection defense, document upload validation (size, MIME, magic bytes), DOCX/PDF text extraction, OCR fallback, LLM structured draft parsing, booking confirmation interrupt flow, and 18-case multilingual intent testbed.*
+*Covers: Webhook secret token validation, per-user rate limiting, token/PII log redaction, language detection (HI / EN / Hinglish), medical advice refusal, emergency detection (112/108 alert), prompt injection defense, document upload validation (size, MIME, magic bytes), DOCX/PDF text extraction, OCR fallback, LangChain structured draft parsing & clarification, multi-turn webhook state persistence, booking/reschedule/cancel confirmation interrupts, manager console workflows, and 18-case multilingual intent testbed.*
 
 ---
 

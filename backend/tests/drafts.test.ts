@@ -64,6 +64,32 @@ describe('Document Drafts & Knowledge Activation API', () => {
     expect(res.status).toBe(403);
   });
 
+  it('PATCH /v1/drafts/:id should allow manager to clarify/edit draft before approval', async () => {
+    const res = await request(app)
+      .patch(`/v1/drafts/${draftId}`)
+      .set('x-service-api-key', SERVICE_KEY)
+      .set('x-telegram-user-id', managerTgId)
+      .send({
+        extractedJson: {
+          timings: 'Monday to Saturday 9:00 AM - 6:00 PM',
+          rules: [
+            { title: 'Emergency Policy', description: 'Emergency cases given priority.' },
+            { title: 'Doctor Fee', description: 'Dr. Verma fee confirmed as ₹500.' }
+          ],
+          faqCandidates: [
+            {
+              question: 'Is wheelchair access available?',
+              answer: 'Yes, full wheelchair ramp and lift access is available.'
+            }
+          ]
+        },
+        issuesJson: { missing: [], conflicts: [] }
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('PENDING');
+  });
+
   it('POST /v1/drafts/:id/approve should approve draft and activate knowledge items', async () => {
     const res = await request(app)
       .post(`/v1/drafts/${draftId}/approve`)

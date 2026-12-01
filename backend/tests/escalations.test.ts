@@ -44,7 +44,7 @@ describe('Escalations API', () => {
     expect(res.body.status).toBe('OPEN');
   });
 
-  it('GET /v1/escalations should list open escalations for clinic manager', async () => {
+  it('GET /v1/escalations should list open escalations for clinic manager and resolve one', async () => {
     const res = await request(app)
       .get(`/v1/escalations?clinicId=${DEMO_CLINIC_ID}`)
       .set('x-service-api-key', SERVICE_KEY)
@@ -53,6 +53,15 @@ describe('Escalations API', () => {
     expect(res.status).toBe(200);
     expect(res.body.escalations).toBeInstanceOf(Array);
     expect(res.body.escalations.length).toBeGreaterThan(0);
+
+    const escId = res.body.escalations[0].id;
+    const resolveRes = await request(app)
+      .post(`/v1/escalations/${escId}/resolve`)
+      .set('x-service-api-key', SERVICE_KEY)
+      .set('x-telegram-user-id', managerTgId);
+
+    expect(resolveRes.status).toBe(200);
+    expect(resolveRes.body.status).toBe('RESOLVED');
   });
 });
 

@@ -1,14 +1,38 @@
 import re
 from typing import Dict, Any, List
 
-# Common Hinglish terms in Roman script
+# Common Hinglish terms in Roman script (specifically excludes standard English nouns like 'doctor')
 HINGLISH_KEYWORDS = {
-    'karna', 'karo', 'karde', 'kardo', 'hai', 'hain', 'kripya', 'chahiye',
-    'kaunsi', 'dawai', 'bukhar', 'subah', 'sham', 'kal', 'parso', 'aaj',
-    'fees', 'kitni', 'meri', 'mera', 'mujhe', 'batao', 'namaste', 'shukriya',
-    'milna', 'dikhana', 'taklif', 'dard', 'se', 'ko', 'aur', 'nahi', 'kya',
-    'kab', 'kaha', 'kahan', 'doctor', 'apni', 'hoga', 'hogi'
+    'karna', 'karo', 'karde', 'kardo', 'karein', 'hai', 'hain', 'kripya', 'chahiye',
+    'kaunsi', 'kaun', 'dawai', 'bukhar', 'subah', 'sham', 'kal', 'parso', 'aaj',
+    'fees', 'kitni', 'kitna', 'meri', 'mera', 'mujhe', 'batao', 'bataiye', 'namaste',
+    'shukriya', 'milna', 'dikhana', 'dikhao', 'taklif', 'dard', 'se', 'ko', 'ka', 'ki',
+    'ke', 'aur', 'nahi', 'kya', 'kab', 'kaha', 'kahan', 'apni', 'apna', 'hoga', 'hogi',
+    'khulta', 'band', 'radd', 'badal', 'badalna', 'agla', 'baat', 'sampark', 'madad',
+    'behosh', 'saans', 'dard', 'ulti', 'ilaj', 'kaise'
 }
+
+def format_welcome_message(lang: str = 'en', clinic_name: str = 'City Care Clinic') -> str:
+    if lang == 'hi':
+        return (
+            f"*{clinic_name}* में आपका स्वागत है! 🏥\n"
+            "मैं आपका एआई रिसेप्शनिस्ट हूँ। मैं डॉक्टर खोजने, क्लिनिक का समय/शुल्क जानने और अपॉइंटमेंट बुक करने में आपकी सहायता कर सकता हूँ।\n\n"
+            "🔒 *गोपनीयता सूचना*: हम केवल अपॉइंटमेंट के लिए आपका नाम और फोन नंबर लेते हैं। "
+            "कृपया चैट पर कोई मेडिकल रिपोर्ट या बीमारी की जानकारी न भेजें।"
+        )
+    if lang == 'hinglish':
+        return (
+            f"*{clinic_name}* me aapka swagat hai! 🏥\n"
+            "Main aapka AI Receptionist hu. Main doctor search karne, clinic timings/fees janne aur appointment book ya manage karne me aapki madad kar sakta hu.\n\n"
+            "🔒 *Privacy Notice*: Hum sirf aapka naam aur phone number lete hain. "
+            "Kripya chat par koi medical report ya symptoms share na karein."
+        )
+    return (
+        f"Welcome to *{clinic_name}*! 🏥\n"
+        "I am your AI Receptionist. I can help you find doctors, check timings & fees, and book or manage appointments.\n\n"
+        "🔒 *Privacy Notice*: We only collect your name and phone number for appointment bookings. "
+        "Please do not share sensitive medical records or symptom details over chat."
+    )
 
 def detect_language(text: str) -> str:
     """

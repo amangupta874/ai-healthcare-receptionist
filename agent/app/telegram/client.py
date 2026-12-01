@@ -25,7 +25,13 @@ class TelegramClient:
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(url, json=payload)
-            return resp.json()
+            data = resp.json()
+            # Retry as plain text if Markdown entity parsing fails on dynamic content
+            if not data.get("ok") and "parse entities" in str(data.get("description", "")).lower():
+                payload.pop("parse_mode", None)
+                resp = await client.post(url, json=payload)
+                data = resp.json()
+            return data
 
     async def edit_message_text(
         self,
@@ -47,7 +53,13 @@ class TelegramClient:
 
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(url, json=payload)
-            return resp.json()
+            data = resp.json()
+            # Retry as plain text if Markdown entity parsing fails on dynamic content
+            if not data.get("ok") and "parse entities" in str(data.get("description", "")).lower():
+                payload.pop("parse_mode", None)
+                resp = await client.post(url, json=payload)
+                data = resp.json()
+            return data
 
     async def answer_callback_query(
         self,

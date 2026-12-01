@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { EscalationService } from '../services/escalationService';
-import { verifyServiceAuth, resolveUser, requireRole } from '../middleware/auth';
+import { verifyServiceAuth, resolveUser, requireRole, requireClinicBoundary } from '../middleware/auth';
 import { Role, EscalationStatus } from '@prisma/client';
 import { uuidSchema } from '../lib/validation';
 
@@ -38,10 +38,11 @@ escalationRoutes.post('/v1/escalations', async (req: Request, res: Response, nex
   }
 });
 
-// GET /v1/escalations (Manager only)
+// GET /v1/escalations (Manager/Staff only, clinic isolated)
 escalationRoutes.get(
   '/v1/escalations',
   requireRole(Role.MANAGER, Role.STAFF),
+  requireClinicBoundary((req) => (req.query.clinicId as string) || req.user?.clinicId || undefined),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const clinicId = (req.query.clinicId as string) || req.user?.clinicId;
@@ -54,6 +55,26 @@ escalationRoutes.get(
       const status = req.query.status as EscalationStatus | undefined;
       const list = await EscalationService.listEscalations(clinicId, status);
       res.json({ escalations: list });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// POST /v1/escalations/:id/resolve (Manager/Staff only)
+escalationRoutes.post(
+  '/v1/escalations/:id/resolve',
+  requireRole(Role.MANAGER, Role.STAFF),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const actorId = req.user?.telegramId || 'UNKNOWN';
+      const updated = await EscalationService.resolveEscalation(
+        req.params.id,
+        actorId,
+        req.user?.clinicId,
+        req.requestId
+      );
+      res.json(updated);
     } catch (err) {
       next(err);
     }

@@ -25,9 +25,9 @@ A comprehensive security review was conducted across the backend (Node.js/Expres
 | **8. Prompt Injection Defense** | User text and document text treated strictly as untrusted data; prompt overrides filtered. | `agent/tests/test_safety.py::test_prompt_injection_defense` | ✅ PASS |
 | **9. Document Upload Validation** | Size limit (10MB), extension check (`.pdf`, `.docx`), magic byte validation (`%PDF`, `PK\x03\x04`). | `agent/tests/test_document.py::test_reject_invalid_extension`, `test_reject_corrupt_pdf` | ✅ PASS |
 | **10. Input Validation** | Zod schemas on all Express routes; Pydantic v2 schemas on agent tools and webhook. | Automated schema validation middleware active. | ✅ PASS |
-| **11. Rate Limiting** | `express-rate-limit` (500 req / 15 min per IP) enabled on backend; Telegram flood limits respected. | `backend/src/app.ts` | ✅ PASS |
+| **11. Rate Limiting** | `express-rate-limit` (500 req / 15 min) enabled on backend; sliding-window per-user limiter (20 msg/min) on `/webhook`. | `backend/src/app.ts`, `agent/tests/test_reschedule_and_manager.py::test_rate_limiter_and_log_redaction` | ✅ PASS |
 | **12. SQL Injection Prevention** | All database operations use Prisma ORM parameterized queries; raw queries restricted. | `backend/src/services/` | ✅ PASS |
-| **13. Privacy & Log Redaction** | Structured JSON logging with request IDs; tokens, secrets, passwords, and PII automatically redacted. | `backend/src/lib/logger.ts`, verified console outputs | ✅ PASS |
+| **13. Privacy & Log Redaction** | Structured JSON logging & Python `RedactingLogFilter` redact bot tokens, API keys, passwords, and mobile numbers. | `backend/src/lib/logger.ts`, `agent/app/main.py`, `test_rate_limiter_and_log_redaction` | ✅ PASS |
 | **14. Safe Error Responses** | Central error handler outputs `{ error: { code, message } }`; zero stack traces or internal IDs leaked. | `backend/src/middleware/errorHandler.ts` | ✅ PASS |
 | **15. Database Least Privilege** | Containerized PostgreSQL isolated inside Docker network; schema partitioned. | Docker Compose network isolation verified. | ✅ PASS |
 | **16. Dependency Vulnerability Audit** | `npm audit` and `pip-audit` executed. Zod upgraded to latest; pip upgraded to 26.3. | `npm audit` (0 high, 0 critical), `pip-audit` (0 known vulnerabilities). | ✅ PASS |
@@ -42,12 +42,9 @@ A comprehensive security review was conducted across the backend (Node.js/Expres
 ## 3. Dependency Audit Summary
 - **Backend (Node.js)**:
   - Total packages audited: 403
-  - Critical vulnerabilities: 0
-  - High vulnerabilities: 0
-  - Low vulnerabilities: 7 (isolated to `jest` dev dependency `deepmerge`, zero impact on runtime production build)
+  - Vulnerabilities found: **0** (`npm audit --audit-level=high` & `npm audit fix` resolved `cross-spawn` — 0 vulnerabilities remaining)
 - **Agent (Python)**:
-  - Total packages audited: 53
-  - Vulnerabilities found: 0 (`pip-audit` reported 100% clean)
+  - `pip-audit`: **No known vulnerabilities found** (100% clean)
 
 ---
 
