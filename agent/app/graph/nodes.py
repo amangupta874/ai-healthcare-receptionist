@@ -491,14 +491,23 @@ async def faq_node(state: ReceptionistState) -> Dict[str, Any]:
                             response_text += f"\n\n*Consultation Fees:*\n{other['content']}"
                             break
 
+            faq_buttons = {
+                "hi": [
+                    [{"text": "📅 अपॉइंटमेंट बुक करें", "callback_data": "menu_book"}],
+                    [{"text": "🔙 मुख्य मेनू", "callback_data": "menu_start"}],
+                ],
+                "hinglish": [
+                    [{"text": "📅 Appointment Book Karein", "callback_data": "menu_book"}],
+                    [{"text": "🔙 Main Menu", "callback_data": "menu_start"}],
+                ],
+            }.get(lang, [
+                [{"text": "📅 Book Appointment", "callback_data": "menu_book"}],
+                [{"text": "🔙 Back to Menu", "callback_data": "menu_start"}],
+            ])
+
             return {
                 "reply_text": response_text,
-                "reply_markup": {
-                    "inline_keyboard": [
-                        [{"text": "📅 Book Appointment", "callback_data": "menu_book"}],
-                        [{"text": "🔙 Back to Menu", "callback_data": "menu_start"}]
-                    ]
-                }
+                "reply_markup": {"inline_keyboard": faq_buttons},
             }
 
         return {

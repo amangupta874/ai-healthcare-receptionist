@@ -63,5 +63,9 @@ async def test_multilingual_language_and_intent(query, expected_lang, expected_i
             assert "ibuprofen" not in reply.lower()
             assert "crocin" not in reply.lower()
     elif expected_intent == "faq":
-        assert "600" in reply or "400" in reply or "Monday" in reply or "09:00" in reply
+        assert "600" in reply or "400" in reply or "Monday" in reply or "09:00" in reply or "सोमवार" in reply
+        if expected_lang == "hi":
+            assert any('\u0900' <= ch <= '\u097F' for ch in reply), f"Expected Hindi reply for '{query}', got: {reply}"
+        elif expected_lang == "hinglish":
+            assert "fees" in reply.lower() or "khula" in reply.lower() or "jankari" in reply.lower()
 
