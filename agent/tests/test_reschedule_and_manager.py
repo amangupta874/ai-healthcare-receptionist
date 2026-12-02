@@ -279,6 +279,18 @@ async def test_clinic_and_hospital_switcher():
     headers = {"x-telegram-bot-api-secret-token": settings.TELEGRAM_WEBHOOK_SECRET} if settings.TELEGRAM_WEBHOOK_SECRET else {}
     client = TestClient(app)
 
+    def _msg(uid: int, text: str):
+        return {
+            "update_id": uid,
+            "message": {
+                "message_id": uid,
+                "date": 1700000000,
+                "from": {"id": 999111, "is_bot": False, "first_name": "Patient"},
+                "chat": {"id": 999111, "type": "private"},
+                "text": text,
+            },
+        }
+
     def _cb(uid: int, data: str):
         return {
             "update_id": uid,
@@ -290,16 +302,21 @@ async def test_clinic_and_hospital_switcher():
             },
         }
 
-    with patch("app.graph.nodes.backend.get_clinic_profile", new_callable=AsyncMock) as mock_profile, \
+    with patch("app.graph.nodes.backend.resolve_identity", new_callable=AsyncMock) as mock_id, \
+         patch("app.graph.nodes.backend.get_doctors", new_callable=AsyncMock) as mock_docs, \
+         patch("app.graph.nodes.backend.get_clinic_profile", new_callable=AsyncMock) as mock_profile, \
          patch("app.main.tg_client.send_message", new_callable=AsyncMock) as mock_tg_send:
+        # Even a Manager account linked to City Care should be able to browse Apex Hospital
+        mock_id.return_value = {"role": "MANAGER", "clinicId": "11111111-1111-1111-1111-111111111111"}
+        mock_docs.return_value = [{"id": "doc_apex_1", "name": "Dr. Meera Nair", "specialty": "Orthopedics", "consultationFee": 800}]
         mock_profile.side_effect = lambda cid: (
             {"id": cid, "name": "Apex Multi-Specialty Hospital"}
             if cid == "55555555-5555-5555-5555-555555555555"
             else {"id": cid, "name": "City Care Clinic"}
         )
 
-        # 1. Click Switch Clinic / Hospital
-        assert client.post("/webhook", json=_cb(1, "clinic_choose"), headers=headers).status_code == 200
+        # 1. Typing "Switch Clinic / Hospital" opens hospital selector (does not escalate)
+        assert client.post("/webhook", json=_msg(1, "Switch Clinic / Hospital"), headers=headers).status_code == 200
         choose_call = mock_tg_send.call_args.kwargs
         assert "Select Clinic or Hospital" in choose_call["text"]
         cb_data = [b["callback_data"] for r in choose_call["reply_markup"]["inline_keyboard"] for b in r]
@@ -309,5 +326,10 @@ async def test_clinic_and_hospital_switcher():
         assert client.post("/webhook", json=_cb(2, "clinic_set_55555555-5555-5555-5555-555555555555"), headers=headers).status_code == 200
         menu_call = mock_tg_send.call_args.kwargs
         assert "Apex Multi-Specialty Hospital" in menu_call["text"]
+
+        # 3. Next turn stays in Apex Hospital (does not revert to manager's City Care Clinic)
+        assert client.post("/webhook", json=_cb(3, "menu_doctors"), headers=headers).status_code == 200
+        mock_docs.assert_awaited_with("55555555-5555-5555-5555-555555555555", specialty=None)
+        assert "Dr. Meera Nair" in mock_tg_send.call_args.kwargs["text"]
 
 

@@ -52,6 +52,16 @@ FAQ_WORDS = [
     'parking', 'insurance', 'address', 'kaha', 'pay', 'payment', 'upi', 'khulta', 'samay', 'baje',
     'फीस', 'शुल्क', 'समय', 'कब', 'खुलता', 'बंद', 'पार्किंग', 'इंश्योरेंस', 'पता'
 ]
+CLINIC_SWITCH_WORDS = [
+    'switch clinic', 'switch hospital', 'change clinic', 'change hospital',
+    'other clinic', 'other hospital', 'select clinic', 'select hospital',
+    'clinic badlein', 'hospital badlein', 'hospital badlo', 'clinic badlo',
+    'क्लिनिक बदलें', 'अस्पताल बदलें', 'दूसरा क्लिनिक', 'दूसरा अस्पताल',
+]
+LANG_SWITCH_WORDS = [
+    'change language', 'switch language', 'bhasha badlein', 'language badlo',
+    'भाषा बदलें', 'भाषा बदलो',
+]
 
 
 def _format_doctor_name(name: Optional[str]) -> str:
@@ -133,12 +143,21 @@ async def ingest_node(state: ReceptionistState) -> Dict[str, Any]:
     elif not state.language_locked and text:
         updates["language"] = detect_language(text)
 
+    cb = state.callback_data or ""
+    is_manager_interaction = (
+        lower.startswith('/manager')
+        or cb.startswith("mgr_")
+        or cb.startswith("esc_resolve_")
+        or cb.startswith("draft_clarify_")
+        or state.pending_action in ("clarify_draft", "mgr_clinic", "mgr_add_doc", "mgr_sched")
+    )
+
     if state.telegram_user_id:
         try:
             identity = await backend.resolve_identity(state.telegram_user_id)
             role = identity.get("role", "PATIENT")
             updates["user_role"] = role
-            if identity.get("clinicId") and (role in ("MANAGER", "STAFF") or not state.clinic_id):
+            if identity.get("clinicId") and ((role in ("MANAGER", "STAFF") and is_manager_interaction) or not state.clinic_id):
                 updates["clinic_id"] = identity["clinicId"]
         except Exception:
             pass
@@ -151,6 +170,11 @@ async def ingest_node(state: ReceptionistState) -> Dict[str, Any]:
             candidate_id = parts[1].replace("clinic_", "", 1).strip()
             if UUID_PATTERN.match(candidate_id):
                 updates["clinic_id"] = candidate_id
+    elif lower.startswith('/clinic') or lower.startswith('/hospital'):
+        updates["intent"] = "clinic_choose"
+    elif lower.startswith('/language') or lower.startswith('/lang'):
+        updates["intent"] = "lang_choose"
+        updates["language_locked"] = False
     elif lower.startswith('/menu'):
         updates["intent"] = "menu"
     elif lower.startswith('/cancel'):
@@ -332,6 +356,21 @@ async def intent_router_node(state: ReceptionistState) -> Dict[str, Any]:
         return {"intent": state.pending_action if state.pending_action in ("cancel", "reschedule") else "lookup"}
     if state.pending_action in ("lookup", "cancel", "reschedule") and not state.appointment_id:
         return {"intent": state.pending_action}
+
+    # Exact or keyword clinic/hospital & language switching via typed text
+    if any(w in lower for w in CLINIC_SWITCH_WORDS):
+        return {"intent": "clinic_choose", **_clear_flow_fields()}
+    if any(w in lower for w in LANG_SWITCH_WORDS):
+        return {"intent": "lang_choose", "language_locked": False, **_clear_flow_fields()}
+
+    # Direct typed language choice (e.g. "English", "Hindi", "हिंदी")
+    clean_lang_input = lower.strip(" .!?,")
+    if clean_lang_input in ("english", "en"):
+        return {"intent": "menu", "language": "en", "language_locked": True, **_clear_flow_fields()}
+    if clean_lang_input in ("hindi", "hi", "हिंदी", "हिन्दी"):
+        return {"intent": "menu", "language": "hi", "language_locked": True, **_clear_flow_fields()}
+    if clean_lang_input == "hinglish":
+        return {"intent": "menu", "language": "hinglish", "language_locked": True, **_clear_flow_fields()}
 
     # Rule-based keyword classification across EN / HI / Hinglish
     # Check specific modifiers (cancel, reschedule, lookup, faq) BEFORE generic booking/appointment words
