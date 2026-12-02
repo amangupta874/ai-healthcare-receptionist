@@ -12,4 +12,6 @@ coverage/
 *.log
 tmp/
 uploads_tmp/
+ring-ring-retry/
+*.zip
 .DS_Store
