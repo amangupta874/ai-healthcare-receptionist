@@ -161,7 +161,10 @@ def get_main_menu_keyboard(lang: str = 'en') -> Dict[str, Any]:
                 [{"text": "📋 मेरी अपॉइंटमेंट", "callback_data": "menu_lookup"}],
                 [{"text": "ℹ️ क्लिनिक जानकारी व सवाल", "callback_data": "menu_faq"}],
                 [{"text": "💬 स्टाफ से बात करें", "callback_data": "menu_staff"}],
-                [{"text": "🌐 भाषा बदलें (English / हिंदी)", "callback_data": "lang_choose"}]
+                [
+                    {"text": "🏥 अस्पताल / क्लिनिक बदलें", "callback_data": "clinic_choose"},
+                    {"text": "🌐 भाषा बदलें", "callback_data": "lang_choose"}
+                ]
             ]
         }
     elif lang == 'hinglish':
@@ -172,7 +175,10 @@ def get_main_menu_keyboard(lang: str = 'en') -> Dict[str, Any]:
                 [{"text": "📋 Meri Appointment", "callback_data": "menu_lookup"}],
                 [{"text": "ℹ️ Clinic Info aur FAQs", "callback_data": "menu_faq"}],
                 [{"text": "💬 Staff se Baat Karein", "callback_data": "menu_staff"}],
-                [{"text": "🌐 Change Language", "callback_data": "lang_choose"}]
+                [
+                    {"text": "🏥 Clinic / Hospital Badlein", "callback_data": "clinic_choose"},
+                    {"text": "🌐 Change Language", "callback_data": "lang_choose"}
+                ]
             ]
         }
     else:
@@ -183,7 +189,10 @@ def get_main_menu_keyboard(lang: str = 'en') -> Dict[str, Any]:
                 [{"text": "📋 My Appointment", "callback_data": "menu_lookup"}],
                 [{"text": "ℹ️ Clinic Info & FAQs", "callback_data": "menu_faq"}],
                 [{"text": "💬 Talk to Staff", "callback_data": "menu_staff"}],
-                [{"text": "🌐 Change Language (English / हिंदी)", "callback_data": "lang_choose"}]
+                [
+                    {"text": "🏥 Switch Clinic / Hospital", "callback_data": "clinic_choose"},
+                    {"text": "🌐 Change Language", "callback_data": "lang_choose"}
+                ]
             ]
         }
 

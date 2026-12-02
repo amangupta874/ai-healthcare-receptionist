@@ -20,7 +20,7 @@
 | **GATE 2** | Tech stack, architecture, design | ✅ Completed | `backend/openapi.yaml`, `docs/ARCHITECTURE.md`, `docs/CONVERSATION_DESIGN.md`, `docs/TOOLS.md`. |
 | **GATE 3** | Rules and tasks | ✅ Completed | `rules.md` synchronized, `tasks.md` traceability table populated. |
 | **GATE 4** | Development | ✅ Completed | Backend Node.js/Express/Prisma APIs, FastAPI agent, LangGraph workflow, OCR/document pipeline. |
-| **GATE 5** | Testing | ✅ Completed | 69 automated tests passing (27 Backend Jest, 42 Agent Pytest). |
+| **GATE 5** | Testing | ✅ Completed | 71 automated tests passing (28 Backend Jest, 43 Agent Pytest). |
 | **GATE 6** | Security review | ✅ Completed | `docs/SECURITY_REPORT.md` (all 21 items verified, 0 high/critical vulnerabilities). |
 | **GATE 7** | Code review | ✅ Completed | `docs/CODE_REVIEW.md` (adherence to rules.md, clean refactoring). |
 | **GATE 8** | Staging deployment | ✅ Completed | `backend/Dockerfile`, `agent/Dockerfile`, `docker-compose.staging.yml`. |
@@ -34,12 +34,12 @@
 - **Backend Tests (Jest & Supertest)**:
   - `tests/health.test.ts`: 1 test passed
   - `tests/auth.test.ts`: 4 tests passed
-  - `tests/clinic.test.ts`: 4 tests passed
+  - `tests/clinic.test.ts`: 5 tests passed (includes multi-clinic list & onboarding)
   - `tests/doctors.test.ts`: 4 tests passed (includes leave blocking test)
   - `tests/appointments.test.ts`: 8 tests passed (includes re-booking cancelled slot + idempotency key)
   - `tests/drafts.test.ts`: 4 tests passed (includes manager draft clarify PATCH)
   - `tests/escalations.test.ts`: 2 tests passed (includes manager resolve)
-  - **Total**: 27 passed out of 27.
+  - **Total**: 28 passed out of 28.
 - **Agent Tests (Pytest & Asyncio)**:
   - `tests/test_webhook.py`: 3 tests passed
   - `tests/test_language.py`: 3 tests passed
@@ -48,9 +48,9 @@
   - `tests/test_patient_flow.py`: 3 tests passed
   - `tests/test_booking.py`: 2 tests passed
   - `tests/test_multilingual_intents.py`: 18 tests passed (asserts language, intent routing, and response)
-  - `tests/test_reschedule_and_manager.py`: 6 tests passed (multi-turn webhook state, language selection lock, reschedule, cancel confirmation interrupt, manager console/clarify, rate limiter & log redaction)
-  - **Total**: 42 passed out of 42.
-- **Grand Total**: 69 automated tests passing with zero failures (`npm audit`: 0 vulnerabilities; `pip-audit`: 0 vulnerabilities).
+  - `tests/test_reschedule_and_manager.py`: 7 tests passed (multi-turn webhook state, language selection lock, multi-clinic/hospital switcher, reschedule, cancel confirmation interrupt, manager console/clarify, rate limiter & log redaction)
+  - **Total**: 43 passed out of 43.
+- **Grand Total**: 71 automated tests passing with zero failures (`npm audit`: 0 vulnerabilities; `pip-audit`: 0 vulnerabilities).
 
 ---
 

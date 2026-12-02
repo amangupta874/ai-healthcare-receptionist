@@ -199,6 +199,24 @@ async def intent_router_node(state: ReceptionistState) -> Dict[str, Any]:
         if cb == "lang_choose":
             return {"intent": "lang_choose", "language_locked": False, **_clear_flow_fields()}
 
+        if cb == "clinic_choose":
+            return {"intent": "clinic_choose", **_clear_flow_fields()}
+
+        if cb.startswith("clinic_set_"):
+            new_cid = cb.replace("clinic_set_", "")
+            clinic_updates: Dict[str, Any] = {
+                "intent": "menu",
+                "clinic_id": new_cid,
+                **_clear_flow_fields(),
+            }
+            try:
+                profile = await backend.get_clinic_profile(new_cid)
+                if profile.get("name"):
+                    clinic_updates["clinic_name"] = profile["name"]
+            except Exception:
+                pass
+            return clinic_updates
+
         if cb.startswith("lang_"):
             chosen_lang = cb.replace("lang_", "")
             if chosen_lang in ("en", "hi", "hinglish"):
@@ -386,6 +404,27 @@ async def language_prompt_node(state: ReceptionistState) -> Dict[str, Any]:
         "language_locked": False,
         **_clear_flow_fields(),
     }
+
+
+async def clinic_selector_node(state: ReceptionistState) -> Dict[str, Any]:
+    lang = state.language or "en"
+    try:
+        clinics = await backend.list_clinics()
+    except Exception:
+        clinics = []
+
+    if not clinics:
+        msg = "कोई सक्रिय क्लिनिक उपलब्ध नहीं है।" if lang == "hi" else "No active clinics available right now."
+        return {"reply_text": msg, "reply_markup": {"inline_keyboard": [_main_menu_btn(lang)]}}
+
+    prompt = (
+        "🏥 *अपना क्लिनिक या अस्पताल चुनें:*\nआप किसी भी सूचीबद्ध अस्पताल की डॉक्टर जानकारी व अपॉइंटमेंट देख सकते हैं।"
+        if lang == "hi"
+        else "🏥 *Select Clinic or Hospital:*\nChoose which clinic or hospital you want to interact with:"
+    )
+    buttons = [[{"text": f"🏥 {c['name']}", "callback_data": f"clinic_set_{c['id']}"}] for c in clinics]
+    buttons.append(_main_menu_btn(lang))
+    return {"reply_text": prompt, "reply_markup": {"inline_keyboard": buttons}}
 
 
 async def start_menu_node(state: ReceptionistState) -> Dict[str, Any]:

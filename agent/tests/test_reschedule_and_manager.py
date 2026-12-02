@@ -272,3 +272,42 @@ async def test_language_selection_locks_entire_conversation_in_hindi():
         assert client.post("/webhook", json=_msg(7, "Ravi Kumar, 9876543210"), headers=headers).status_code == 200
         assert "पुष्टि करें" in mock_tg_send.call_args.kwargs["text"]
 
+
+@pytest.mark.asyncio
+async def test_clinic_and_hospital_switcher():
+    _user_rate_buckets.clear()
+    headers = {"x-telegram-bot-api-secret-token": settings.TELEGRAM_WEBHOOK_SECRET} if settings.TELEGRAM_WEBHOOK_SECRET else {}
+    client = TestClient(app)
+
+    def _cb(uid: int, data: str):
+        return {
+            "update_id": uid,
+            "callback_query": {
+                "id": f"cb_{uid}",
+                "from": {"id": 999111, "is_bot": False, "first_name": "Patient"},
+                "message": {"message_id": uid, "date": 1700000000, "chat": {"id": 999111, "type": "private"}},
+                "data": data,
+            },
+        }
+
+    with patch("app.graph.nodes.backend.get_clinic_profile", new_callable=AsyncMock) as mock_profile, \
+         patch("app.main.tg_client.send_message", new_callable=AsyncMock) as mock_tg_send:
+        mock_profile.side_effect = lambda cid: (
+            {"id": cid, "name": "Apex Multi-Specialty Hospital"}
+            if cid == "55555555-5555-5555-5555-555555555555"
+            else {"id": cid, "name": "City Care Clinic"}
+        )
+
+        # 1. Click Switch Clinic / Hospital
+        assert client.post("/webhook", json=_cb(1, "clinic_choose"), headers=headers).status_code == 200
+        choose_call = mock_tg_send.call_args.kwargs
+        assert "Select Clinic or Hospital" in choose_call["text"]
+        cb_data = [b["callback_data"] for r in choose_call["reply_markup"]["inline_keyboard"] for b in r]
+        assert "clinic_set_55555555-5555-5555-5555-555555555555" in cb_data
+
+        # 2. Pick Apex Multi-Specialty Hospital -> menu greets with new hospital name
+        assert client.post("/webhook", json=_cb(2, "clinic_set_55555555-5555-5555-5555-555555555555"), headers=headers).status_code == 200
+        menu_call = mock_tg_send.call_args.kwargs
+        assert "Apex Multi-Specialty Hospital" in menu_call["text"]
+
+

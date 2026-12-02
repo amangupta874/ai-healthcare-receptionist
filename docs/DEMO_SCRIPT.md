@@ -70,7 +70,7 @@
 ---
 
 ## Part 3: Evaluation Summary
-- 69 automated tests passing (27 Backend Jest, 42 Agent Pytest).
+- 71 automated tests passing (28 Backend Jest, 43 Agent Pytest).
 - End-to-end booking in < 45 seconds.
 - 100% human confirmation enforced.
 - 0 medical advice given; 0 high/critical dependency vulnerabilities.

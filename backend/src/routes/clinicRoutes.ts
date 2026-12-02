@@ -18,10 +18,41 @@ const UpdateClinicSchema = z.object({
   workingHours: z.record(z.string(), z.any()).optional()
 });
 
+const CreateClinicSchema = z.object({
+  name: z.string().min(2),
+  address: z.string().min(5),
+  phone: z.string().min(5),
+  email: z.string().email().optional(),
+  inviteCode: z.string().min(4).max(32).optional(),
+  workingHours: z.record(z.string(), z.any()).optional()
+});
+
 const CreateDoctorSchema = z.object({
   name: z.string().min(2),
   specialty: z.string().min(2),
   consultationFee: z.number().positive()
+});
+
+// GET /v1/clinics (list active clinics & hospitals)
+clinicRoutes.get('/v1/clinics', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const clinics = await ClinicService.listClinics();
+    res.json({ clinics });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /v1/clinics (onboard a new clinic or hospital + manager invite code)
+clinicRoutes.post('/v1/clinics', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const body = CreateClinicSchema.parse(req.body);
+    const actorId = req.user?.telegramId || 'SYSTEM_ADMIN';
+    const created = await ClinicService.createClinic(body, actorId, req.requestId);
+    res.status(201).json(created);
+  } catch (err) {
+    next(err);
+  }
 });
 
 // GET /v1/clinics/:clinicId/profile

@@ -85,18 +85,27 @@ python agent/scripts/set_webhook.py
 
 ## 🧪 Running Automated Tests
 
-### Backend Tests (Jest & Supertest - 27 Tests)
+### Backend Tests (Jest & Supertest - 28 Tests)
 ```bash
 cd backend
 npm test
 ```
-*Covers: Health, auth, identity resolve, manager invite linking, clinic CRUD, cross-clinic isolation (403), doctor discovery, leave dates, slot availability computation, booking transaction, double-booking prevention (409), partial unique index re-booking after cancellation, idempotency keys, patient verification & attempt limiting, cancellation, rescheduling, document draft clarification/approval, and escalations.*
+*Covers: Health, auth, identity resolve, manager invite linking, multi-clinic onboarding (`GET/POST /v1/clinics`), clinic CRUD, cross-clinic isolation (403), doctor discovery, leave dates, slot availability computation, booking transaction, double-booking prevention (409), partial unique index re-booking after cancellation, idempotency keys, patient verification & attempt limiting, cancellation, rescheduling, document draft clarification/approval, and escalations.*
 
-### Agent Tests (Pytest & Asyncio - 42 Tests)
+### Agent Tests (Pytest & Asyncio - 43 Tests)
 ```bash
 PYTHONPATH=agent agent/venv/bin/pytest agent/tests -v
 ```
-*Covers: Webhook secret token validation, per-user rate limiting, token/PII log redaction, language detection (HI / EN / Hinglish), medical advice refusal, emergency detection (112/108 alert), prompt injection defense, document upload validation (size, MIME, magic bytes), DOCX/PDF text extraction, OCR fallback, LangChain structured draft parsing & clarification, multi-turn webhook state persistence, booking/reschedule/cancel confirmation interrupts, manager console workflows, and 18-case multilingual intent testbed.*
+*Covers: Webhook secret token validation, per-user rate limiting, token/PII log redaction, language detection (HI / EN / Hinglish), session language locking (`English` / `हिंदी`), live multi-clinic/hospital Telegram switcher (`[🏥 Switch Clinic / Hospital]`), medical advice refusal, emergency detection (112/108 alert), prompt injection defense, document upload validation (size, MIME, magic bytes), DOCX/PDF text extraction, OCR fallback, LangChain structured draft parsing & clarification, multi-turn webhook state persistence, booking/reschedule/cancel confirmation interrupts, manager console workflows, and 18-case multilingual intent testbed.*
+
+### Multi-Clinic & Hospital Onboarding
+The single Telegram bot supports unlimited independent clinics and hospitals with strict tenant data isolation:
+- **Interactive Telegram Switcher**: Patients tap `[🏥 Switch Clinic / Hospital]` in the main menu to switch between seeded facilities (**City Care Clinic** and **Apex Multi-Specialty Hospital**) or any newly onboarded hospital.
+- **CLI Onboarding**:
+  ```bash
+  cd backend && npm run clinic:create -- --name "Sunrise Hospital" --address "MG Road, Bengaluru" --phone "+91 80 4111 2222" --invite SUNRISE1
+  ```
+- **API Onboarding**: `POST /v1/clinics` creates a clinic/hospital, generates a single-use Manager invite code (e.g. `MANAGER1` for City Care Clinic, `APEXMGR1` for Apex Multi-Specialty Hospital), and returns a `/start <INVITE_CODE>` command for the clinic manager.
 
 ---
 

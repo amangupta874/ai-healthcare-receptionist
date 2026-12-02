@@ -94,5 +94,36 @@ describe('Clinic API & Isolation', () => {
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('INSUFFICIENT_ROLE');
   });
+
+  it('GET /v1/clinics and POST /v1/clinics should list active clinics and onboard a new hospital', async () => {
+    const uniqueCode = `HOSP${Date.now().toString().slice(-4)}`;
+    const createRes = await request(app)
+      .post('/v1/clinics')
+      .set('x-service-api-key', SERVICE_KEY)
+      .send({
+        name: 'Metro Care Hospital',
+        address: '99 Station Road, Jaipur',
+        phone: '+91 98111 22334',
+        inviteCode: uniqueCode
+      });
+
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.clinic.name).toBe('Metro Care Hospital');
+    expect(createRes.body.inviteCode).toBe(uniqueCode);
+
+    const createdId = createRes.body.clinic.id;
+
+    const listRes = await request(app)
+      .get('/v1/clinics')
+      .set('x-service-api-key', SERVICE_KEY);
+
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.clinics.some((c: any) => c.id === createdId)).toBe(true);
+
+    // Cleanup test hospital & invite code
+    await prisma.inviteCode.deleteMany({ where: { clinicId: createdId } });
+    await prisma.auditLog.deleteMany({ where: { clinicId: createdId } });
+    await prisma.clinic.delete({ where: { id: createdId } });
+  });
 });
 

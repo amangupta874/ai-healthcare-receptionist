@@ -91,6 +91,40 @@ paths:
         '400':
           description: Invalid or expired invite code
 
+  /v1/clinics:
+    get:
+      summary: List active clinics and hospitals
+      tags: [Clinics]
+      security:
+        - ServiceAuth: []
+      responses:
+        '200':
+          description: Active clinics and hospitals ordered by creation time
+    post:
+      summary: Onboard a new clinic or hospital with a manager invite code
+      tags: [Clinics]
+      security:
+        - ServiceAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, address, phone]
+              properties:
+                name: { type: string, minLength: 2 }
+                address: { type: string, minLength: 5 }
+                phone: { type: string, minLength: 5 }
+                email: { type: string, format: email }
+                inviteCode: { type: string, minLength: 4, maxLength: 32 }
+                workingHours: { type: object }
+      responses:
+        '201':
+          description: Created clinic/hospital, single-use manager invite code, and /start deep-link command
+        '400':
+          description: Validation error
+
   /v1/clinics/{clinicId}/profile:
     get:
       summary: Get clinic details

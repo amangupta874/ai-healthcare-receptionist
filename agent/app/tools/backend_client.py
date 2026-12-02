@@ -37,6 +37,13 @@ class BackendClient:
             )
             return resp.json()
 
+    async def list_clinics(self) -> List[Dict[str, Any]]:
+        url = f"{self.base_url}/v1/clinics"
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(url, headers=self._headers())
+            resp.raise_for_status()
+            return resp.json().get("clinics", [])
+
     async def get_clinic_profile(self, clinic_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/clinics/{clinic_id}/profile"
         async with httpx.AsyncClient(timeout=5.0) as client:

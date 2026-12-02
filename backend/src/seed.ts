@@ -166,7 +166,124 @@ export async function seed() {
   });
   console.log(`✅ Manager invite code seeded: ${inviteCodeStr}`);
 
-  // 5. Ensure PostgreSQL partial unique index for active BOOKED slots
+  // 5. Second Demo Hospital: Apex Multi-Specialty Hospital
+  const SECOND_CLINIC_ID = '55555555-5555-5555-5555-555555555555';
+  const secondHospital = await prisma.clinic.upsert({
+    where: { id: SECOND_CLINIC_ID },
+    update: {},
+    create: {
+      id: SECOND_CLINIC_ID,
+      name: 'Apex Multi-Specialty Hospital',
+      address: '45 Tonk Road, Malviya Nagar, Jaipur, Rajasthan 302017',
+      phone: '+91 98290 54321',
+      email: 'desk@apexhospital.in',
+      timezone: 'Asia/Kolkata',
+      workingHours: {
+        monday: { open: '08:00', close: '20:00' },
+        tuesday: { open: '08:00', close: '20:00' },
+        wednesday: { open: '08:00', close: '20:00' },
+        thursday: { open: '08:00', close: '20:00' },
+        friday: { open: '08:00', close: '20:00' },
+        saturday: { open: '08:00', close: '20:00' },
+        sunday: { open: '10:00', close: '14:00' }
+      },
+      isActive: true
+    }
+  });
+
+  const apexDoctors = [
+    {
+      id: '66666666-6666-6666-6666-666666666666',
+      name: 'Dr. Meera Nair',
+      specialty: 'Orthopedics',
+      consultationFee: 800
+    },
+    {
+      id: '77777777-7777-7777-7777-777777777777',
+      name: 'Dr. Arjun Singh',
+      specialty: 'Pediatrics',
+      consultationFee: 600
+    }
+  ];
+
+  for (const doc of apexDoctors) {
+    const doctor = await prisma.doctor.upsert({
+      where: { id: doc.id },
+      update: { name: doc.name, specialty: doc.specialty, consultationFee: doc.consultationFee },
+      create: {
+        id: doc.id,
+        clinicId: secondHospital.id,
+        name: doc.name,
+        specialty: doc.specialty,
+        consultationFee: doc.consultationFee,
+        isActive: true
+      }
+    });
+    for (let weekday = 1; weekday <= 6; weekday++) {
+      const existingSchedule = await prisma.schedule.findFirst({
+        where: { doctorId: doctor.id, weekday }
+      });
+      if (!existingSchedule) {
+        await prisma.schedule.create({
+          data: {
+            id: `sched-${doc.id}-${weekday}`,
+            doctorId: doctor.id,
+            weekday,
+            startTime: '09:00',
+            endTime: '18:00',
+            slotMinutes: 30
+          }
+        });
+      }
+    }
+  }
+
+  const apexKnowledge = [
+    {
+      type: KnowledgeType.TIMING,
+      question: 'What are the hospital OPD timings?',
+      content: 'Apex Multi-Specialty Hospital OPD is open Monday to Saturday from 08:00 AM to 08:00 PM, and Sundays 10:00 AM to 02:00 PM.'
+    },
+    {
+      type: KnowledgeType.FEE,
+      question: 'What are the consultation fees at Apex Hospital?',
+      content: 'Orthopedics consultation is ₹800 and Pediatrics consultation is ₹600.'
+    }
+  ];
+
+  for (const item of apexKnowledge) {
+    const existing = await prisma.knowledgeItem.findFirst({
+      where: { clinicId: secondHospital.id, question: item.question }
+    });
+    if (!existing) {
+      await prisma.knowledgeItem.create({
+        data: {
+          clinicId: secondHospital.id,
+          type: item.type,
+          question: item.question,
+          content: item.content,
+          status: KnowledgeStatus.APPROVED,
+          version: 1,
+          approvedBy: 'SYSTEM_SEED',
+          approvedAt: new Date()
+        }
+      });
+    }
+  }
+
+  await prisma.inviteCode.upsert({
+    where: { code: 'APEXMGR1' },
+    update: { expiresAt },
+    create: {
+      clinicId: secondHospital.id,
+      code: 'APEXMGR1',
+      role: Role.MANAGER,
+      expiresAt
+    }
+  });
+  console.log(`✅ Second Hospital seeded: ${secondHospital.name} (Manager Invite: APEXMGR1)`);
+
+  // 6. Ensure PostgreSQL partial unique index for active BOOKED slots
   await prisma.$executeRawUnsafe(`DROP INDEX IF EXISTS "appointments_doctorId_startsAt_key";`);
   await prisma.$executeRawUnsafe(`
     CREATE UNIQUE INDEX IF NOT EXISTS appointments_doctor_slot_booked_idx
