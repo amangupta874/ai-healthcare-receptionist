@@ -8,6 +8,10 @@ class BackendClient:
         self.base_url = base_url or settings.BACKEND_BASE_URL
         self.service_key = service_key or settings.SERVICE_API_KEY
 
+    def _client(self, timeout: float = 5.0) -> httpx.AsyncClient:
+        # Bypass OS HTTP_PROXY/HTTPS_PROXY for internal backend calls (localhost / Docker service)
+        return httpx.AsyncClient(timeout=timeout, trust_env=False)
+
     def _headers(self, telegram_user_id: Optional[str] = None) -> Dict[str, str]:
         headers = {
             "x-service-api-key": self.service_key,
@@ -19,7 +23,7 @@ class BackendClient:
 
     async def resolve_identity(self, telegram_user_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/identity/resolve"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id))
             resp.raise_for_status()
             return resp.json()
@@ -29,7 +33,7 @@ class BackendClient:
         body: Dict[str, Any] = {"inviteCode": invite_code}
         if name:
             body["name"] = name
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(
                 url,
                 headers=self._headers(telegram_user_id),
@@ -39,14 +43,14 @@ class BackendClient:
 
     async def list_clinics(self) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/v1/clinics"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers())
             resp.raise_for_status()
             return resp.json().get("clinics", [])
 
     async def get_clinic_profile(self, clinic_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/clinics/{clinic_id}/profile"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers())
             resp.raise_for_status()
             return resp.json()
@@ -54,7 +58,7 @@ class BackendClient:
     async def get_clinic_knowledge(self, clinic_id: str, type_filter: Optional[str] = None) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/v1/clinics/{clinic_id}/knowledge"
         params = {"type": type_filter} if type_filter else {}
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers(), params=params)
             resp.raise_for_status()
             data = resp.json()
@@ -63,7 +67,7 @@ class BackendClient:
     async def get_doctors(self, clinic_id: str, specialty: Optional[str] = None) -> List[Dict[str, Any]]:
         url = f"{self.base_url}/v1/clinics/{clinic_id}/doctors"
         params = {"specialty": specialty} if specialty else {}
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers(), params=params)
             resp.raise_for_status()
             data = resp.json()
@@ -71,7 +75,7 @@ class BackendClient:
 
     async def get_availability(self, doctor_id: str, date_str: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/doctors/{doctor_id}/availability"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers(), params={"date": date_str})
             resp.raise_for_status()
             return resp.json()
@@ -103,7 +107,7 @@ class BackendClient:
                 "confirmationId": confirmation_id
             }
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._client(timeout=10.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             return resp.json()
 
@@ -116,7 +120,7 @@ class BackendClient:
             else:
                 payload["name"] = phone_or_name
 
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
@@ -135,7 +139,7 @@ class BackendClient:
             },
             "reason": reason or "Cancelled by patient via Telegram"
         }
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
@@ -154,7 +158,7 @@ class BackendClient:
                 "confirmationId": confirmation_id
             }
         }
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
@@ -175,7 +179,7 @@ class BackendClient:
             "patientName": patient_name,
             "patientPhone": patient_phone
         }
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
@@ -194,25 +198,25 @@ class BackendClient:
             "extractedJson": extracted_json,
             "issuesJson": issues_json or {}
         }
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._client(timeout=10.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
     async def approve_draft(self, telegram_user_id: str, draft_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/drafts/{draft_id}/approve"
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._client(timeout=10.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json={"approve": True})
             return resp.json()
 
     async def reject_draft(self, telegram_user_id: str, draft_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/drafts/{draft_id}/reject"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id))
             return resp.json()
 
     async def get_draft(self, telegram_user_id: str, draft_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/drafts/{draft_id}"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers(telegram_user_id))
             resp.raise_for_status()
             return resp.json()
@@ -226,13 +230,13 @@ class BackendClient:
     ) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/drafts/{draft_id}"
         payload = {"extractedJson": extracted_json, "issuesJson": issues_json or {}}
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with self._client(timeout=10.0) as client:
             resp = await client.patch(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
     async def get_doctor(self, doctor_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/doctors/{doctor_id}"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers())
             resp.raise_for_status()
             return resp.json()
@@ -244,7 +248,7 @@ class BackendClient:
         updates: Dict[str, Any]
     ) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/clinics/{clinic_id}/profile"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.patch(url, headers=self._headers(telegram_user_id), json=updates)
             return resp.json()
 
@@ -258,7 +262,7 @@ class BackendClient:
     ) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/clinics/{clinic_id}/doctors"
         payload = {"name": name, "specialty": specialty, "consultationFee": consultation_fee}
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
@@ -278,7 +282,7 @@ class BackendClient:
             "endTime": end_time,
             "slotMinutes": slot_minutes
         }
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
@@ -291,7 +295,7 @@ class BackendClient:
     ) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/doctors/{doctor_id}/leaves"
         payload = {"date": date_str, "reason": reason or "Doctor unavailable"}
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
             return resp.json()
 
@@ -305,14 +309,14 @@ class BackendClient:
         params: Dict[str, Any] = {"clinicId": clinic_id}
         if status_filter:
             params["status"] = status_filter
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.get(url, headers=self._headers(telegram_user_id), params=params)
             resp.raise_for_status()
             return resp.json().get("escalations", [])
 
     async def resolve_escalation(self, telegram_user_id: str, escalation_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/escalations/{escalation_id}/resolve"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with self._client(timeout=5.0) as client:
             resp = await client.post(url, headers=self._headers(telegram_user_id))
             return resp.json()
 
