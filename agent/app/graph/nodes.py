@@ -136,8 +136,9 @@ async def ingest_node(state: ReceptionistState) -> Dict[str, Any]:
     if state.telegram_user_id:
         try:
             identity = await backend.resolve_identity(state.telegram_user_id)
-            updates["user_role"] = identity.get("role", "PATIENT")
-            if identity.get("clinicId"):
+            role = identity.get("role", "PATIENT")
+            updates["user_role"] = role
+            if identity.get("clinicId") and (role in ("MANAGER", "STAFF") or not state.clinic_id):
                 updates["clinic_id"] = identity["clinicId"]
         except Exception:
             pass
