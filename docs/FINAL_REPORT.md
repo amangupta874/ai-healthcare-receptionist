@@ -93,8 +93,8 @@ flowchart LR
 ## 5. Experimental Results & Test Evidence
 - **Automated Test Suite**:
   - **Backend API Tests (Jest)**: **27 / 27** tests passed across 7 test suites (100% green).
-  - **Agent Workflow Tests (Pytest)**: **41 / 41** tests passed across 8 test files (100% green).
-  - **Total Automated Tests**: **68 passed** across unit, integration, multi-turn webhook booking, reschedule/cancel interrupts, manager console & draft clarify, multilingual intents, safety guardrails, rate limiting, PII log redaction, verification lockout, and partial-unique-index concurrency checks.
+  - **Agent Workflow Tests (Pytest)**: **42 / 42** tests passed across 8 test files (100% green).
+  - **Total Automated Tests**: **69 passed** across unit, integration, multi-turn webhook booking, language locking, reschedule/cancel interrupts, manager console & draft clarify, multilingual intents, safety guardrails, rate limiting, PII log redaction, verification lockout, and partial-unique-index concurrency checks.
 - **Security Dependency Audit**: `npm audit --audit-level=high` (0 vulnerabilities) and `pip-audit` (0 vulnerabilities).
 - **Multilingual Accuracy**: Verified intent routing + language detection across all 18 tri-script prompts (English, Devanagari Hindi, Romanized Hinglish).
 - **Safety Boundary**: 0 instances of clinical prescriptions or diagnoses generated across the entire test corpus.

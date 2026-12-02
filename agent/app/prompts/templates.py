@@ -12,6 +12,28 @@ HINGLISH_KEYWORDS = {
     'behosh', 'saans', 'dard', 'ulti', 'ilaj', 'kaise'
 }
 
+def format_language_prompt(clinic_name: str = 'City Care Clinic') -> str:
+    return (
+        f"Welcome to *{clinic_name}*! 🏥\n"
+        f"*{clinic_name}* में आपका स्वागत है!\n\n"
+        "Please choose your preferred language to continue:\n"
+        "कृपया आगे बढ़ने के लिए अपनी भाषा चुनें:\n\n"
+        "🔒 *Privacy Notice*: We only collect your name and phone number for bookings. "
+        "Please do not share sensitive medical records over chat."
+    )
+
+
+def get_language_keyboard() -> Dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "🇬🇧 English", "callback_data": "lang_en"},
+                {"text": "🇮🇳 हिंदी (Hindi)", "callback_data": "lang_hi"},
+            ]
+        ]
+    }
+
+
 def format_welcome_message(lang: str = 'en', clinic_name: str = 'City Care Clinic') -> str:
     if lang == 'hi':
         return (
@@ -138,7 +160,8 @@ def get_main_menu_keyboard(lang: str = 'en') -> Dict[str, Any]:
                 [{"text": "📅 अपॉइंटमेंट बुक करें", "callback_data": "menu_book"}],
                 [{"text": "📋 मेरी अपॉइंटमेंट", "callback_data": "menu_lookup"}],
                 [{"text": "ℹ️ क्लिनिक जानकारी व सवाल", "callback_data": "menu_faq"}],
-                [{"text": "💬 स्टाफ से बात करें", "callback_data": "menu_staff"}]
+                [{"text": "💬 स्टाफ से बात करें", "callback_data": "menu_staff"}],
+                [{"text": "🌐 भाषा बदलें (English / हिंदी)", "callback_data": "lang_choose"}]
             ]
         }
     elif lang == 'hinglish':
@@ -148,7 +171,8 @@ def get_main_menu_keyboard(lang: str = 'en') -> Dict[str, Any]:
                 [{"text": "📅 Appointment Book Karein", "callback_data": "menu_book"}],
                 [{"text": "📋 Meri Appointment", "callback_data": "menu_lookup"}],
                 [{"text": "ℹ️ Clinic Info aur FAQs", "callback_data": "menu_faq"}],
-                [{"text": "💬 Staff se Baat Karein", "callback_data": "menu_staff"}]
+                [{"text": "💬 Staff se Baat Karein", "callback_data": "menu_staff"}],
+                [{"text": "🌐 Change Language", "callback_data": "lang_choose"}]
             ]
         }
     else:
@@ -158,7 +182,8 @@ def get_main_menu_keyboard(lang: str = 'en') -> Dict[str, Any]:
                 [{"text": "📅 Book Appointment", "callback_data": "menu_book"}],
                 [{"text": "📋 My Appointment", "callback_data": "menu_lookup"}],
                 [{"text": "ℹ️ Clinic Info & FAQs", "callback_data": "menu_faq"}],
-                [{"text": "💬 Talk to Staff", "callback_data": "menu_staff"}]
+                [{"text": "💬 Talk to Staff", "callback_data": "menu_staff"}],
+                [{"text": "🌐 Change Language (English / हिंदी)", "callback_data": "lang_choose"}]
             ]
         }
 

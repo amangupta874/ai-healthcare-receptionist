@@ -9,6 +9,7 @@ class ReceptionistState(BaseModel):
     clinic_id: str = "11111111-1111-1111-1111-111111111111"
     clinic_name: str = "City Care Clinic"
     language: str = "en" # en, hi, hinglish
+    language_locked: bool = False
 
     # Current turn input
     user_text: str = ""

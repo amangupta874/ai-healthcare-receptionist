@@ -92,7 +92,7 @@ npm test
 ```
 *Covers: Health, auth, identity resolve, manager invite linking, clinic CRUD, cross-clinic isolation (403), doctor discovery, leave dates, slot availability computation, booking transaction, double-booking prevention (409), partial unique index re-booking after cancellation, idempotency keys, patient verification & attempt limiting, cancellation, rescheduling, document draft clarification/approval, and escalations.*
 
-### Agent Tests (Pytest & Asyncio - 41 Tests)
+### Agent Tests (Pytest & Asyncio - 42 Tests)
 ```bash
 PYTHONPATH=agent agent/venv/bin/pytest agent/tests -v
 ```

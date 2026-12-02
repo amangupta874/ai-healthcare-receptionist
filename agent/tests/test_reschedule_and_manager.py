@@ -207,3 +207,68 @@ def test_document_clarification_fallback():
     updated = DocumentParser.apply_clarification(draft, "Dr. Patel fee is 650")
     assert updated["doctors"][0]["consultationFee"] == 650.0
     assert updated["issues"]["missing"] == []
+
+
+@pytest.mark.asyncio
+async def test_language_selection_locks_entire_conversation_in_hindi():
+    _user_rate_buckets.clear()
+    headers = {"x-telegram-bot-api-secret-token": settings.TELEGRAM_WEBHOOK_SECRET} if settings.TELEGRAM_WEBHOOK_SECRET else {}
+    client = TestClient(app)
+
+    def _msg(uid: int, text: str):
+        return {
+            "update_id": uid,
+            "message": {
+                "message_id": uid,
+                "date": 1700000000,
+                "from": {"id": 654321, "is_bot": False, "first_name": "Aman"},
+                "chat": {"id": 654321, "type": "private"},
+                "text": text,
+            },
+        }
+
+    def _cb(uid: int, data: str):
+        return {
+            "update_id": uid,
+            "callback_query": {
+                "id": f"cb_{uid}",
+                "from": {"id": 654321, "is_bot": False, "first_name": "Aman"},
+                "message": {"message_id": uid, "date": 1700000000, "chat": {"id": 654321, "type": "private"}},
+                "data": data,
+            },
+        }
+
+    with patch("app.graph.nodes.backend.get_availability", new_callable=AsyncMock) as mock_avail, \
+         patch("app.main.tg_client.send_message", new_callable=AsyncMock) as mock_tg_send:
+        mock_avail.return_value = {
+            "slots": [{"startsAt": "2026-12-10T04:30:00.000Z", "endsAt": "2026-12-10T05:00:00.000Z", "formattedTime": "10:00 AM"}]
+        }
+
+        # 1. /start asks for English or Hindi
+        assert client.post("/webhook", json=_msg(1, "/start"), headers=headers).status_code == 200
+        start_call = mock_tg_send.call_args.kwargs
+        assert "preferred language" in start_call["text"] and "भाषा चुनें" in start_call["text"]
+        btns = [b["callback_data"] for r in start_call["reply_markup"]["inline_keyboard"] for b in r]
+        assert btns == ["lang_en", "lang_hi"]
+
+        # 2. Choosing Hindi shows full Hindi menu
+        assert client.post("/webhook", json=_cb(2, "lang_hi"), headers=headers).status_code == 200
+        hi_menu = mock_tg_send.call_args.kwargs
+        assert "गोपनीयता सूचना" in hi_menu["text"]
+        hi_btn_texts = [b["text"] for r in hi_menu["reply_markup"]["inline_keyboard"] for b in r]
+        assert any("अपॉइंटमेंट बुक करें" in t for t in hi_btn_texts)
+
+        # 3. Even an English-worded FAQ stays locked in Hindi
+        assert client.post("/webhook", json=_msg(3, "What are the clinic timings?"), headers=headers).status_code == 200
+        faq_call = mock_tg_send.call_args.kwargs
+        assert "सोमवार से शनिवार" in faq_call["text"]
+
+        # 4. Booking contact input with English letters stays locked in Hindi
+        assert client.post("/webhook", json=_cb(4, "doc_doc1"), headers=headers).status_code == 200
+        assert "तारीख चुनें" in mock_tg_send.call_args.kwargs["text"]
+        assert client.post("/webhook", json=_cb(5, "date_2026-12-10"), headers=headers).status_code == 200
+        assert client.post("/webhook", json=_cb(6, "slot_2026-12-10T04:30:00.000Z|10:00 AM"), headers=headers).status_code == 200
+        assert "पूरा नाम" in mock_tg_send.call_args.kwargs["text"]
+        assert client.post("/webhook", json=_msg(7, "Ravi Kumar, 9876543210"), headers=headers).status_code == 200
+        assert "पुष्टि करें" in mock_tg_send.call_args.kwargs["text"]
+

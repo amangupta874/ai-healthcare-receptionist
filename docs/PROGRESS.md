@@ -20,7 +20,7 @@
 | **GATE 2** | Tech stack, architecture, design | ✅ Completed | `backend/openapi.yaml`, `docs/ARCHITECTURE.md`, `docs/CONVERSATION_DESIGN.md`, `docs/TOOLS.md`. |
 | **GATE 3** | Rules and tasks | ✅ Completed | `rules.md` synchronized, `tasks.md` traceability table populated. |
 | **GATE 4** | Development | ✅ Completed | Backend Node.js/Express/Prisma APIs, FastAPI agent, LangGraph workflow, OCR/document pipeline. |
-| **GATE 5** | Testing | ✅ Completed | 68 automated tests passing (27 Backend Jest, 41 Agent Pytest). |
+| **GATE 5** | Testing | ✅ Completed | 69 automated tests passing (27 Backend Jest, 42 Agent Pytest). |
 | **GATE 6** | Security review | ✅ Completed | `docs/SECURITY_REPORT.md` (all 21 items verified, 0 high/critical vulnerabilities). |
 | **GATE 7** | Code review | ✅ Completed | `docs/CODE_REVIEW.md` (adherence to rules.md, clean refactoring). |
 | **GATE 8** | Staging deployment | ✅ Completed | `backend/Dockerfile`, `agent/Dockerfile`, `docker-compose.staging.yml`. |
@@ -48,9 +48,9 @@
   - `tests/test_patient_flow.py`: 3 tests passed
   - `tests/test_booking.py`: 2 tests passed
   - `tests/test_multilingual_intents.py`: 18 tests passed (asserts language, intent routing, and response)
-  - `tests/test_reschedule_and_manager.py`: 5 tests passed (multi-turn webhook state, reschedule, cancel confirmation interrupt, manager console/clarify, rate limiter & log redaction)
-  - **Total**: 41 passed out of 41.
-- **Grand Total**: 68 automated tests passing with zero failures (`npm audit`: 0 vulnerabilities; `pip-audit`: 0 vulnerabilities).
+  - `tests/test_reschedule_and_manager.py`: 6 tests passed (multi-turn webhook state, language selection lock, reschedule, cancel confirmation interrupt, manager console/clarify, rate limiter & log redaction)
+  - **Total**: 42 passed out of 42.
+- **Grand Total**: 69 automated tests passing with zero failures (`npm audit`: 0 vulnerabilities; `pip-audit`: 0 vulnerabilities).
 
 ---
 

@@ -6,6 +6,7 @@ from app.graph.nodes import (
     safety_gate_node,
     safety_refusal_node,
     intent_router_node,
+    language_prompt_node,
     start_menu_node,
     doctor_discovery_node,
     faq_node,
@@ -33,7 +34,9 @@ def route_intent(state: ReceptionistState) -> str:
 
     if intent == "safety_refusal":
         return "safety_refusal"
-    if intent in ["start", "menu", "cancel_flow"]:
+    if intent in ["start", "lang_choose"]:
+        return "language_prompt"
+    if intent in ["menu", "cancel_flow"]:
         return "start_menu"
     if intent == "doctors":
         return "doctor_discovery"
@@ -77,6 +80,7 @@ def build_workflow():
     builder.add_node("safety_gate", safety_gate_node)
     builder.add_node("safety_refusal", safety_refusal_node)
     builder.add_node("intent_router", intent_router_node)
+    builder.add_node("language_prompt", language_prompt_node)
     builder.add_node("start_menu", start_menu_node)
     builder.add_node("doctor_discovery", doctor_discovery_node)
     builder.add_node("faq", faq_node)
@@ -108,6 +112,7 @@ def build_workflow():
         route_intent,
         {
             "safety_refusal": "safety_refusal",
+            "language_prompt": "language_prompt",
             "start_menu": "start_menu",
             "doctor_discovery": "doctor_discovery",
             "faq": "faq",
@@ -132,6 +137,7 @@ def build_workflow():
 
     for terminal_node in (
         "safety_refusal",
+        "language_prompt",
         "start_menu",
         "doctor_discovery",
         "booking_flow",
