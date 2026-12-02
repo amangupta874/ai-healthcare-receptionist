@@ -14,4 +14,6 @@ tmp/
 uploads_tmp/
 ring-ring-retry/
 *.zip
+*.mov
+*.mp4
 .DS_Store
