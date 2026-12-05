@@ -10,6 +10,8 @@ def mock_external_services():
          patch("app.telegram.client.TelegramClient.download_file", new_callable=AsyncMock) as mock_download, \
          patch("app.graph.nodes.backend.resolve_identity", new_callable=AsyncMock) as mock_res, \
          patch("app.graph.nodes.backend.list_clinics", new_callable=AsyncMock) as mock_clinics, \
+         patch("app.graph.nodes.backend.create_clinic", new_callable=AsyncMock) as mock_create_clinic, \
+         patch("app.graph.nodes.backend.link_invite", new_callable=AsyncMock) as mock_link, \
          patch("app.graph.nodes.backend.get_clinic_profile", new_callable=AsyncMock) as mock_clinic, \
          patch("app.graph.nodes.backend.get_doctors", new_callable=AsyncMock) as mock_docs, \
          patch("app.graph.nodes.backend.get_doctor", new_callable=AsyncMock) as mock_doc, \
@@ -29,6 +31,12 @@ def mock_external_services():
             {"id": "11111111-1111-1111-1111-111111111111", "name": "City Care Clinic"},
             {"id": "55555555-5555-5555-5555-555555555555", "name": "Apex Multi-Specialty Hospital"}
         ]
+        mock_create_clinic.return_value = {
+            "clinic": {"id": "88888888-8888-8888-8888-888888888888", "name": "Metro Care Hospital"},
+            "inviteCode": "METRO123",
+            "deepLinkCommand": "/start clinic_88888888-8888-8888-8888-888888888888"
+        }
+        mock_link.return_value = {"success": True, "clinicName": "Metro Care Hospital", "role": "MANAGER"}
         mock_clinic.return_value = {
             "id": "11111111-1111-1111-1111-111111111111",
             "name": "City Care Clinic",

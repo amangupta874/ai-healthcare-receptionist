@@ -58,6 +58,12 @@ CLINIC_SWITCH_WORDS = [
     'clinic badlein', 'hospital badlein', 'hospital badlo', 'clinic badlo',
     'क्लिनिक बदलें', 'अस्पताल बदलें', 'दूसरा क्लिनिक', 'दूसरा अस्पताल',
 ]
+CLINIC_REGISTER_WORDS = [
+    'register clinic', 'register hospital', 'register new clinic', 'register my clinic',
+    'add clinic', 'add hospital', 'new clinic', 'new hospital', 'add my clinic',
+    'naya clinic', 'naya hospital', 'clinic jodein', 'hospital jodein',
+    'नया क्लिनिक', 'नया अस्पताल', 'क्लिनिक जोड़ें',
+]
 LANG_SWITCH_WORDS = [
     'change language', 'switch language', 'bhasha badlein', 'language badlo',
     'भाषा बदलें', 'भाषा बदलो',
@@ -146,6 +152,7 @@ async def ingest_node(state: ReceptionistState) -> Dict[str, Any]:
     cb = state.callback_data or ""
     is_manager_interaction = (
         lower.startswith('/manager')
+        or cb == "menu_manager_menu"
         or cb.startswith("mgr_")
         or cb.startswith("esc_resolve_")
         or cb.startswith("draft_clarify_")
@@ -172,6 +179,8 @@ async def ingest_node(state: ReceptionistState) -> Dict[str, Any]:
                 updates["clinic_id"] = candidate_id
     elif lower.startswith('/clinic') or lower.startswith('/hospital'):
         updates["intent"] = "clinic_choose"
+    elif lower.startswith('/register'):
+        updates["intent"] = "clinic_register"
     elif lower.startswith('/language') or lower.startswith('/lang'):
         updates["intent"] = "lang_choose"
         updates["language_locked"] = False
@@ -225,6 +234,9 @@ async def intent_router_node(state: ReceptionistState) -> Dict[str, Any]:
 
         if cb == "clinic_choose":
             return {"intent": "clinic_choose", **_clear_flow_fields()}
+
+        if cb == "clinic_register":
+            return {"intent": "clinic_register", **_clear_flow_fields()}
 
         if cb.startswith("clinic_set_"):
             new_cid = cb.replace("clinic_set_", "")
@@ -339,6 +351,10 @@ async def intent_router_node(state: ReceptionistState) -> Dict[str, Any]:
     text = (state.user_text or "").strip()
     lower = text.lower()
 
+    # Continue active clinic registration
+    if state.pending_action == "register_clinic":
+        return {"intent": "clinic_register"}
+
     # Continue active manager guided inputs
     if state.pending_action in ("clarify_draft", "mgr_clinic", "mgr_add_doc", "mgr_sched"):
         return {"intent": "manager_action"}
@@ -358,6 +374,8 @@ async def intent_router_node(state: ReceptionistState) -> Dict[str, Any]:
         return {"intent": state.pending_action}
 
     # Exact or keyword clinic/hospital & language switching via typed text
+    if any(w in lower for w in CLINIC_REGISTER_WORDS):
+        return {"intent": "clinic_register", **_clear_flow_fields()}
     if any(w in lower for w in CLINIC_SWITCH_WORDS):
         return {"intent": "clinic_choose", **_clear_flow_fields()}
     if any(w in lower for w in LANG_SWITCH_WORDS):
@@ -462,8 +480,102 @@ async def clinic_selector_node(state: ReceptionistState) -> Dict[str, Any]:
         else "🏥 *Select Clinic or Hospital:*\nChoose which clinic or hospital you want to interact with:"
     )
     buttons = [[{"text": f"🏥 {c['name']}", "callback_data": f"clinic_set_{c['id']}"}] for c in clinics]
+    reg_label = "➕ नया क्लिनिक / अस्पताल जोड़ें" if lang == "hi" else "➕ Register New Clinic / Hospital"
+    buttons.append([{"text": reg_label, "callback_data": "clinic_register"}])
     buttons.append(_main_menu_btn(lang))
     return {"reply_text": prompt, "reply_markup": {"inline_keyboard": buttons}}
+
+
+async def clinic_register_node(state: ReceptionistState) -> Dict[str, Any]:
+    lang = state.language or "en"
+    text = (state.user_text or "").strip()
+
+    if state.pending_action != "register_clinic" or state.callback_data == "clinic_register" or text.lower().startswith("/register"):
+        prompt = (
+            "🏥 *नया क्लिनिक या अस्पताल पंजीकृत करें:*\n"
+            "एक संदेश में इस फ़ॉर्मेट में विवरण भेजें:\n"
+            "`Name | Address | Phone`\n"
+            "(उदाहरण: `Metro Care Hospital | Sector 18, Noida | +91 98111 22334`)"
+            if lang == "hi"
+            else (
+                "🏥 *Register a New Clinic or Hospital:*\n"
+                "Send details in one message as:\n"
+                "`Name | Address | Phone`\n"
+                "(Example: `Metro Care Hospital | Sector 18, Noida | +91 98111 22334`)"
+            )
+        )
+        return {
+            "reply_text": prompt,
+            "reply_markup": {"inline_keyboard": [_main_menu_btn(lang)]},
+            "pending_action": "register_clinic",
+        }
+
+    parts = [p.strip() for p in text.split("|")]
+    if len(parts) < 3 or len(parts[0]) < 2 or len(parts[1]) < 5 or len(parts[2]) < 5:
+        err_msg = (
+            "⚠️ कृपया सही फ़ॉर्मेट भेजें: `Name | Address | Phone`\n"
+            "(नाम कम से कम 2 अक्षर, पता 5 अक्षर और फ़ोन 5 अंकों का होना चाहिए।)"
+            if lang == "hi"
+            else (
+                "⚠️ Please send valid details as `Name | Address | Phone`\n"
+                "(Name min 2 chars, Address min 5 chars, Phone min 5 chars)."
+            )
+        )
+        return {
+            "reply_text": err_msg,
+            "reply_markup": {"inline_keyboard": [_main_menu_btn(lang)]},
+            "pending_action": "register_clinic",
+        }
+
+    try:
+        res = await backend.create_clinic(state.telegram_user_id or "ANONYMOUS", parts[0], parts[1], parts[2])
+        if res.get("error"):
+            err = res["error"].get("message", "Could not register clinic.")
+            return {
+                "reply_text": f"⚠️ {err}",
+                "reply_markup": {"inline_keyboard": [_main_menu_btn(lang)]},
+                "pending_action": "register_clinic",
+            }
+
+        clinic = res.get("clinic", {})
+        invite_code = res.get("inviteCode", "")
+        new_cid = clinic.get("id")
+        new_name = clinic.get("name", parts[0])
+
+        # Automatically link creator as Manager of their newly registered clinic
+        if state.telegram_user_id and invite_code:
+            await backend.link_invite(state.telegram_user_id, invite_code)
+
+        msg = (
+            f"🎉 *{new_name}* सफलतापूर्वक पंजीकृत हो गया है!\n\n"
+            f"• आप अब इस क्लिनिक के *Manager* हैं।\n"
+            f"• मैनेजर आमंत्रण कोड: `{invite_code}`\n"
+            "अब आप डॉक्टर जोड़ सकते हैं, साप्ताहिक शेड्यूल सेट कर सकते हैं, या पॉलिसी PDF/DOCX अपलोड कर सकते हैं।"
+            if lang == "hi"
+            else (
+                f"🎉 *{new_name}* has been registered and added to the clinic list!\n\n"
+                f"• Your Telegram account is now linked as *Manager* for *{new_name}*.\n"
+                f"• Invite Code (saved): `{invite_code}`\n"
+                "Open Manager Console below to add doctors, set whole-week schedules (`1-6`), or upload policy PDFs."
+            )
+        )
+        mgr_btn = "🛠️ मैनेजर कंसोल खोलें" if lang == "hi" else "🛠️ Open Manager Console"
+        return {
+            "reply_text": msg,
+            "reply_markup": {
+                "inline_keyboard": [
+                    [{"text": mgr_btn, "callback_data": "menu_manager_menu"}],
+                    _main_menu_btn(lang),
+                ]
+            },
+            "clinic_id": new_cid or state.clinic_id,
+            "clinic_name": new_name,
+            "user_role": "MANAGER",
+            "pending_action": None,
+        }
+    except Exception:
+        fail_msg = "⚠️ क्लिनिक पंजीकृत करने में त्रुटि हुई। कृपया पुनः प्रयास करें।" if lang == "hi" else "⚠️ Error registering clinic. Please try again."
+        return {"reply_text": fail_msg, "reply_markup": {"inline_keyboard": [_main_menu_btn(lang)]}, "pending_action": None}
 
 
 async def start_menu_node(state: ReceptionistState) -> Dict[str, Any]:
@@ -1225,7 +1337,8 @@ async def manager_action_node(state: ReceptionistState) -> Dict[str, Any]:
             "reply_text": (
                 "Send either:\n"
                 "• **Leave Date**: `YYYY-MM-DD [Reason]` (e.g. `2026-12-20 Conference`)\n"
-                "• **Weekly Schedule**: `weekday HH:MM-HH:MM [slotMins]` (e.g. `1 09:00-13:00 30`, where 0=Sun..6=Sat)"
+                "• **Single Day**: `weekday HH:MM-HH:MM [slotMins]` (e.g. `1 09:00-18:00 30`, where 0=Sun..6=Sat)\n"
+                "• **Whole Week**: `1-6 09:00-18:00 30` or `mon-sat` (defaults to 09:00-18:00, 30m)"
             ),
             "manager_target_doctor_id": doc_id,
             "pending_action": "mgr_sched",
@@ -1321,18 +1434,46 @@ async def manager_action_node(state: ReceptionistState) -> Dict[str, Any]:
         if leave_match:
             await backend.add_leave(state.telegram_user_id, state.manager_target_doctor_id, leave_match.group(1), leave_match.group(2))
             return {"reply_text": f"✅ Marked leave on `{leave_match.group(1)}`.", "pending_action": None, "manager_target_doctor_id": None}
-        sched_match = re.match(r'^([0-6])\s+(\d{2}:\d{2})-(\d{2}:\d{2})(?:\s+(\d+))?$', text)
-        if sched_match:
-            await backend.add_schedule(
-                state.telegram_user_id,
-                state.manager_target_doctor_id,
-                int(sched_match.group(1)),
-                sched_match.group(2),
-                sched_match.group(3),
-                int(sched_match.group(4) or "30"),
-            )
-            return {"reply_text": "✅ Added weekly schedule slot.", "pending_action": None, "manager_target_doctor_id": None}
-        return {"reply_text": "⚠️ Invalid format. Use `YYYY-MM-DD [Reason]` or `weekday HH:MM-HH:MM [slotMins]`."}
+
+        lower_sched = text.lower().strip()
+        weekdays_to_add: List[int] = []
+        start_t, end_t, slot_m = "09:00", "18:00", 30
+
+        named_match = re.match(r'^(mon-sat|mon-fri|week|all)(?:\s+(\d{2}:\d{2})-(\d{2}:\d{2}))?(?:\s+(\d+))?$', lower_sched)
+        range_match = re.match(r'^(?:weekday\s*[:=]?\s*)?([0-6])(?:\s*(?:\.\.|-|to)\s*([0-6]))?(?:\s+(\d{2}:\d{2})-(\d{2}:\d{2}))?(?:\s+(\d+))?$', lower_sched)
+
+        if named_match:
+            kw = named_match.group(1)
+            weekdays_to_add = [1, 2, 3, 4, 5] if kw == "mon-fri" else ([0, 1, 2, 3, 4, 5, 6] if kw == "all" else [1, 2, 3, 4, 5, 6])
+            start_t = named_match.group(2) or "09:00"
+            end_t = named_match.group(3) or "18:00"
+            slot_m = int(named_match.group(4) or "30")
+        elif range_match:
+            d1 = int(range_match.group(1))
+            d2 = int(range_match.group(2)) if range_match.group(2) is not None else d1
+            if d1 <= d2:
+                weekdays_to_add = list(range(d1, d2 + 1))
+            start_t = range_match.group(3) or "09:00"
+            end_t = range_match.group(4) or "18:00"
+            slot_m = int(range_match.group(5) or "30")
+
+        if weekdays_to_add:
+            for wd in weekdays_to_add:
+                await backend.add_schedule(
+                    state.telegram_user_id,
+                    state.manager_target_doctor_id,
+                    wd,
+                    start_t,
+                    end_t,
+                    slot_m,
+                )
+            day_label = f"{len(weekdays_to_add)} days" if len(weekdays_to_add) > 1 else f"weekday {weekdays_to_add[0]}"
+            return {
+                "reply_text": f"✅ Added schedule for {day_label} (`{start_t}-{end_t}`, `{slot_m} min` slots).",
+                "pending_action": None,
+                "manager_target_doctor_id": None,
+            }
+        return {"reply_text": "⚠️ Invalid format. Use `YYYY-MM-DD [Reason]`, `1 09:00-18:00 30`, or `1-6 09:00-18:00 30`."}
 
     return {"reply_text": "Choose an option from `/manager`.", "pending_action": None}
 

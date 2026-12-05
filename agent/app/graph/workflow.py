@@ -8,6 +8,7 @@ from app.graph.nodes import (
     intent_router_node,
     language_prompt_node,
     clinic_selector_node,
+    clinic_register_node,
     start_menu_node,
     doctor_discovery_node,
     faq_node,
@@ -39,6 +40,8 @@ def route_intent(state: ReceptionistState) -> str:
         return "language_prompt"
     if intent == "clinic_choose":
         return "clinic_selector"
+    if intent == "clinic_register":
+        return "clinic_register"
     if intent in ["menu", "cancel_flow"]:
         return "start_menu"
     if intent == "doctors":
@@ -85,6 +88,7 @@ def build_workflow():
     builder.add_node("intent_router", intent_router_node)
     builder.add_node("language_prompt", language_prompt_node)
     builder.add_node("clinic_selector", clinic_selector_node)
+    builder.add_node("clinic_register", clinic_register_node)
     builder.add_node("start_menu", start_menu_node)
     builder.add_node("doctor_discovery", doctor_discovery_node)
     builder.add_node("faq", faq_node)
@@ -118,6 +122,7 @@ def build_workflow():
             "safety_refusal": "safety_refusal",
             "language_prompt": "language_prompt",
             "clinic_selector": "clinic_selector",
+            "clinic_register": "clinic_register",
             "start_menu": "start_menu",
             "doctor_discovery": "doctor_discovery",
             "faq": "faq",
@@ -144,6 +149,7 @@ def build_workflow():
         "safety_refusal",
         "language_prompt",
         "clinic_selector",
+        "clinic_register",
         "start_menu",
         "doctor_discovery",
         "booking_flow",

@@ -333,3 +333,51 @@ async def test_clinic_and_hospital_switcher():
         assert "Dr. Meera Nair" in mock_tg_send.call_args.kwargs["text"]
 
 
+@pytest.mark.asyncio
+async def test_in_chat_clinic_registration():
+    _user_rate_buckets.clear()
+    headers = {"x-telegram-bot-api-secret-token": settings.TELEGRAM_WEBHOOK_SECRET} if settings.TELEGRAM_WEBHOOK_SECRET else {}
+    client = TestClient(app)
+
+    def _msg(uid: int, text: str):
+        return {
+            "update_id": uid,
+            "message": {
+                "message_id": uid,
+                "date": 1700000000,
+                "from": {"id": 777444, "is_bot": False, "first_name": "Teacher"},
+                "chat": {"id": 777444, "type": "private"},
+                "text": text,
+            },
+        }
+
+    def _cb(uid: int, data: str):
+        return {
+            "update_id": uid,
+            "callback_query": {
+                "id": f"cb_{uid}",
+                "from": {"id": 777444, "is_bot": False, "first_name": "Teacher"},
+                "message": {"message_id": uid, "date": 1700000000, "chat": {"id": 777444, "type": "private"}},
+                "data": data,
+            },
+        }
+
+    with patch("app.main.tg_client.send_message", new_callable=AsyncMock) as mock_tg_send:
+        # 1. Switch clinic screen includes Register button
+        assert client.post("/webhook", json=_cb(1, "clinic_choose"), headers=headers).status_code == 200
+        btns = [b["callback_data"] for r in mock_tg_send.call_args.kwargs["reply_markup"]["inline_keyboard"] for b in r]
+        assert "clinic_register" in btns
+
+        # 2. Tap Register -> prompts Name | Address | Phone
+        assert client.post("/webhook", json=_cb(2, "clinic_register"), headers=headers).status_code == 200
+        assert "Name | Address | Phone" in mock_tg_send.call_args.kwargs["text"]
+
+        # 3. Submit details -> creates clinic, links user as MANAGER, offers Manager Console
+        assert client.post("/webhook", json=_msg(3, "Metro Care Hospital | Sector 18, Noida | +91 98111 22334"), headers=headers).status_code == 200
+        done_call = mock_tg_send.call_args.kwargs
+        assert "Metro Care Hospital" in done_call["text"]
+        assert "METRO123" in done_call["text"]
+        done_btns = [b["callback_data"] for r in done_call["reply_markup"]["inline_keyboard"] for b in r]
+        assert "menu_manager_menu" in done_btns
+
+

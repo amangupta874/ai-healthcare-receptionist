@@ -48,6 +48,22 @@ class BackendClient:
             resp.raise_for_status()
             return resp.json().get("clinics", [])
 
+    async def create_clinic(
+        self,
+        telegram_user_id: str,
+        name: str,
+        address: str,
+        phone: str,
+        invite_code: Optional[str] = None
+    ) -> Dict[str, Any]:
+        url = f"{self.base_url}/v1/clinics"
+        payload: Dict[str, Any] = {"name": name, "address": address, "phone": phone}
+        if invite_code:
+            payload["inviteCode"] = invite_code
+        async with self._client(timeout=5.0) as client:
+            resp = await client.post(url, headers=self._headers(telegram_user_id), json=payload)
+            return resp.json()
+
     async def get_clinic_profile(self, clinic_id: str) -> Dict[str, Any]:
         url = f"{self.base_url}/v1/clinics/{clinic_id}/profile"
         async with self._client(timeout=5.0) as client:
